@@ -1,7 +1,6 @@
 package com.litecam.app.camera
 
 import android.hardware.camera2.CameraCharacteristics
-import androidx.annotation.OptIn
 import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.CameraInfo

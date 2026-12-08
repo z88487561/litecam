@@ -5,7 +5,6 @@ import android.util.Rational
 import android.util.Size
 import android.view.OrientationEventListener
 import android.view.Surface
-import androidx.annotation.OptIn
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.AspectRatioStrategy
 import androidx.camera.core.Camera
