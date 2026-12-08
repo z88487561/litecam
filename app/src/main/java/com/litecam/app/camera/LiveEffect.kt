@@ -1,16 +1,20 @@
 package com.litecam.app.camera
 
 import androidx.camera.core.CameraEffect
+import com.litecam.app.filter.Lut3D
 
 /**
- * P2 預留：即時濾鏡／一鍵美化。
- * 實作時回傳以 SurfaceProcessor（OpenGL ES）建立的 CameraEffect，
- * CameraXController 會把它掛進 UseCaseGroup（預覽與輸出都套用）。
+ * 預覽用的即時效果（GPU）。只有在需要時（目前＝選了 LUT）才會被掛進 CameraX，
+ * 沒有濾鏡或使用 ColorMatrix 濾鏡時完全不經過 GL，維持最快的啟動與預覽路徑。
  */
 interface LiveEffectProvider {
-    fun createEffect(filterId: String?, strength: Float): CameraEffect?
+    fun createEffect(): CameraEffect?
+
+    /** 更新目前使用的 LUT 與強度（不需重新綁定相機）。 */
+    fun update(lut: Lut3D?, strength: Float)
 }
 
 object NoLiveEffect : LiveEffectProvider {
-    override fun createEffect(filterId: String?, strength: Float): CameraEffect? = null
+    override fun createEffect(): CameraEffect? = null
+    override fun update(lut: Lut3D?, strength: Float) = Unit
 }

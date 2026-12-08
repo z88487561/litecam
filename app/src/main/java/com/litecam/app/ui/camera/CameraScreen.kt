@@ -5,6 +5,8 @@ import android.graphics.Paint
 import android.util.Rational
 import android.view.View
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -60,6 +62,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.litecam.app.camera.AspectMode
 import com.litecam.app.camera.LensManager
 import com.litecam.app.filter.Filters
+import com.litecam.app.filter.LutRepository
 import com.litecam.app.filter.ScenePresets
 import com.litecam.app.settings.CameraSettings
 import com.litecam.app.settings.SceneMode
@@ -81,7 +84,9 @@ fun CameraScreen(
     val level by vm.level.collectAsStateWithLifecycle()
 
     // 開啟濾鏡時改用 TextureView（COMPATIBLE），才能對預覽即時套色；沒濾鏡時維持較快的 SurfaceView。
-    val needsTexture = s.filterId != null
+    val useLut = LutRepository.isLut(s.filterId)
+    // LUT 走 GPU 管線（不需要 TextureView）；ColorMatrix 濾鏡才需要 TextureView
+    val needsTexture = s.filterId != null && !useLut
     val previewView = remember(needsTexture) {
         PreviewView(context).apply {
             scaleType = PreviewView.ScaleType.FILL_CENTER
@@ -100,6 +105,9 @@ fun CameraScreen(
         }
     }
     var showFilters by remember { mutableStateOf(false) }
+    val lutPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.importLut(uri)
+    }
     LaunchedEffect(info.lockFailed) {
         if (info.lockFailed) vm.showMessage("此裝置不允許鎖定該鏡頭，已改回自動鏡頭")
     }
@@ -126,7 +134,7 @@ fun CameraScreen(
         // 這些設定改變就重新綁定（閃光燈不需要，直接即時套用）
         LaunchedEffect(
             s.useFrontCamera, s.aspect, s.autoLensSwitch, s.selectedLensId,
-            s.maxLongEdge, s.alsoSaveOriginal, fullRatio, previewView
+            s.maxLongEdge, s.alsoSaveOriginal, fullRatio, previewView, useLut
         ) { vm.bind(activity, previewView, fullRatio) }
 
         // ---------- 預覽區 ----------
@@ -228,11 +236,14 @@ fun CameraScreen(
                     onScene = { vm.setScene(it) },
                     onFilter = { vm.setFilter(it) },
                     onStrength = { vm.setFilterStrength(it) },
+                    luts = ui.lutNames,
+                    onImportLut = { lutPicker.launch(arrayOf("*/*")) },
+                    onDeleteLut = { vm.deleteLut(it) },
                 )
             }
 
             // 縮放／鏡頭按鈕
-            ZoomRow(vm = vm, autoSwitch = s.autoLensSwitch, front = s.useFrontCamera)
+            ZoomRow(vm = vm, front = s.useFrontCamera)
 
             // 快速設定列
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -244,11 +255,6 @@ fun CameraScreen(
                     if (s.filterId == null) "🎨濾鏡" else "🎨${Filters.label(s.filterId)}",
                     s.filterId != null || showFilters
                 ) { showFilters = !showFilters }
-                if (info.lenses.size >= 2 && !s.useFrontCamera) {
-                    Chip(if (s.autoLensSwitch) "自動鏡頭" else "鎖定鏡頭", !s.autoLensSwitch) {
-                        vm.update { it.copy(autoLensSwitch = !it.autoLensSwitch) }
-                    }
-                }
             }
 
             // 主要操作列：縮圖／快門／翻轉（左手模式會左右鏡射）
@@ -279,35 +285,26 @@ fun CameraScreen(
 }
 
 @Composable
-private fun ZoomRow(vm: CameraViewModel, autoSwitch: Boolean, front: Boolean) {
+private fun ZoomRow(vm: CameraViewModel, front: Boolean) {
     val info by vm.camInfo.collectAsStateWithLifecycle()
-    val s by vm.settings.collectAsStateWithLifecycle()
     if (front) return
 
-    val lockMode = !autoSwitch && info.lenses.size >= 2
-    val presets: List<Pair<String, Float>> = if (info.lenses.isNotEmpty()) {
-        info.lenses.map { it.label to it.zoomHint }
-    } else {
-        listOf(0.5f, 1f, 2f, 5f).filter { it >= info.minZoom - 0.05f && it <= info.maxZoom }
-            .map { LensManager.formatZoom(it) to it }
+    // 倍率按鈕 = 邏輯鏡頭的縮放倍率。把倍率拉到對應值，系統會自己切到該顆實體鏡頭（和原廠相機相同）。
+    val presets: List<Float> = run {
+        val optical = info.lenses.map { it.zoomHint }
+        val base = if (optical.size >= 2) optical else listOf(1f, 2f, 5f)
+        base.map { if (it < 1f) info.minZoom.coerceAtMost(1f) else it }   // 超廣角 = 裝置實際最小倍率（例如 0.6×）
+            .filter { it >= info.minZoom - 0.01f && it <= info.maxZoom + 0.01f }
+            .distinct()
     }
     if (presets.isEmpty()) return
-    // 鎖定鏡頭時，ZoomState 是「該鏡頭自己的」倍率；乘上鏡頭倍率才是相對主鏡頭的實際倍率
-    val shownScale = if (lockMode) info.lenses.firstOrNull { it.id == info.boundLensId }?.zoomHint ?: 1f else 1f
 
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        presets.forEach { (label, zoom) ->
-            val active = if (lockMode) {
-                val id = info.lenses.firstOrNull { it.zoomHint == zoom }?.id
-                id != null && id == info.boundLensId
-            } else abs(info.zoomRatio - zoom) < 0.08f
-            Chip(label, active) {
-                if (lockMode) info.lenses.firstOrNull { it.zoomHint == zoom }?.let { vm.selectLens(it.id) }
-                else vm.setZoom(zoom)
-            }
+        presets.forEach { z ->
+            Chip(LensManager.formatZoom(z), abs(info.zoomRatio - z) < 0.08f) { vm.setZoom(z) }
         }
         Text(
-            "%.1f×".format(info.zoomRatio * shownScale), color = Color.White, fontSize = 12.sp,
+            "%.1f×".format(info.zoomRatio), color = Color.White, fontSize = 12.sp,
             modifier = Modifier.padding(start = 6.dp)
         )
     }
@@ -366,7 +363,11 @@ private fun FilterPanel(
     onScene: (SceneMode) -> Unit,
     onFilter: (String?) -> Unit,
     onStrength: (Float) -> Unit,
+    luts: List<String>,
+    onImportLut: () -> Unit,
+    onDeleteLut: (String) -> Unit,
 ) {
+    var confirmDelete by remember { mutableStateOf<String?>(null) }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         // 場景（預設濾鏡組合）
         Row(
@@ -382,6 +383,30 @@ private fun FilterPanel(
         ) {
             Chip("原色", s.filterId == null) { onFilter(null) }
             Filters.all.filter { !it.isScene }.forEach { f -> Chip(f.label, s.filterId == f.id) { onFilter(f.id) } }
+        }
+        // LUT（匯入 .cube；長按可刪除）
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Chip("＋匯入LUT") { onImportLut() }
+            luts.forEach { name ->
+                val id = LutRepository.PREFIX + name
+                Chip(name, s.filterId == id, onLongClick = { confirmDelete = id }) { onFilter(id) }
+            }
+        }
+        confirmDelete?.let { id ->
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { confirmDelete = null },
+                title = { Text("刪除 LUT") },
+                text = { Text("要刪除「${Filters.label(id)}」嗎？") },
+                confirmButton = {
+                    androidx.compose.material3.TextButton(onClick = { onDeleteLut(id); confirmDelete = null }) { Text("刪除") }
+                },
+                dismissButton = {
+                    androidx.compose.material3.TextButton(onClick = { confirmDelete = null }) { Text("取消") }
+                },
+            )
         }
         // 強度
         if (s.filterId != null) {

@@ -16,6 +16,9 @@ interface CameraController {
     fun setZoomRatio(ratio: Float)
     fun zoomBy(factor: Float)
     fun setExposureIndex(index: Int)
+
+    /** 更新預覽的 LUT 與強度（GPU 管線已掛上時即時生效）。 */
+    fun setLut(lut: com.litecam.app.filter.Lut3D?, strength: Float)
     fun focusAt(x: Float, y: Float)
 
     /** 拍一張，回傳暫存 JPEG。後續縮檔／存檔由 pipeline 處理。 */

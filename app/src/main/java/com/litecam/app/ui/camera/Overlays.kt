@@ -4,6 +4,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -16,6 +17,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.litecam.app.sensor.LevelState
@@ -76,14 +78,15 @@ fun FocusRing(center: Offset, modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun Chip(text: String, active: Boolean = false, onClick: () -> Unit) {
-    Box(
-        Modifier
-            .clip(RoundedCornerShape(50))
-            .background(if (active) Accent else Color(0x88000000))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 9.dp)
-    ) {
+fun Chip(text: String, active: Boolean = false, onLongClick: (() -> Unit)? = null, onClick: () -> Unit) {
+    val base = Modifier
+        .clip(RoundedCornerShape(50))
+        .background(if (active) Accent else Color(0x88000000))
+    val gesture = if (onLongClick == null) Modifier.clickable(onClick = onClick)
+    else Modifier.pointerInput(onClick, onLongClick) {
+        detectTapGestures(onTap = { onClick() }, onLongPress = { onLongClick() })
+    }
+    Box(base.then(gesture).padding(horizontal = 14.dp, vertical = 9.dp)) {
         Text(text, color = if (active) Color.Black else Color.White, fontSize = 13.sp)
     }
 }

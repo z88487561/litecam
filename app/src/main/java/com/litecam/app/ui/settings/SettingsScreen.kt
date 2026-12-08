@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
@@ -37,6 +38,7 @@ import androidx.compose.ui.unit.sp
 import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.litecam.app.camera.AspectMode
+import com.litecam.app.camera.LensManager
 import com.litecam.app.settings.GridMode
 import com.litecam.app.settings.ShutterSoundType
 import com.litecam.app.settings.ThemeMode
@@ -89,9 +91,6 @@ fun SettingsScreen(vm: CameraViewModel, onBack: () -> Unit) {
                     vm.update { it.copy(grid = v) }
                 }
                 SwitchRow("水平儀", null, s.levelEnabled) { v -> vm.update { it.copy(levelEnabled = v) } }
-                SwitchRow("自動切換鏡頭", "關閉後鎖定單一鏡頭，縮放只做數位縮放（需裝置開放實體鏡頭）", s.autoLensSwitch) { v ->
-                    vm.update { it.copy(autoLensSwitch = v) }
-                }
                 ChoiceRow("音量鍵", s.volumeKey, VolumeKeyAction.values().map { it to it.label }) { v ->
                     vm.update { it.copy(volumeKey = v) }
                 }
@@ -121,6 +120,24 @@ fun SettingsScreen(vm: CameraViewModel, onBack: () -> Unit) {
                     vm.update { it.copy(themeMode = v) }
                 }
                 SwitchRow("左手模式", "主要按鈕左右鏡射", s.leftHanded) { v -> vm.update { it.copy(leftHanded = v) } }
+
+                Header("進階")
+                var showDiag by remember { mutableStateOf(false) }
+                TextButton(onClick = { showDiag = true }) { Text("鏡頭資訊（除錯用）") }
+                if (showDiag) {
+                    val info by vm.camInfo.collectAsStateWithLifecycle()
+                    val text = remember(info) {
+                        LensManager.diagnostics(context) +
+                            "\n預覽變焦範圍：%.2f – %.2f".format(info.minZoom, info.maxZoom) +
+                            "\n倍率按鈕來源：" + info.lenses.joinToString { it.label }
+                    }
+                    AlertDialog(
+                        onDismissRequest = { showDiag = false },
+                        confirmButton = { TextButton(onClick = { showDiag = false }) { Text("關閉") } },
+                        title = { Text("鏡頭資訊") },
+                        text = { Column(Modifier.verticalScroll(rememberScrollState())) { Text(text, fontSize = 11.sp) } },
+                    )
+                }
 
                 Box(Modifier.padding(24.dp))
             }

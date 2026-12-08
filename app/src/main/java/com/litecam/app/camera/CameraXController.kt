@@ -123,7 +123,7 @@ class CameraXController(
             .addUseCase(preview)
             .addUseCase(capture)
             .apply {
-                liveEffects.createEffect(null, 0f)?.let { addEffect(it) }
+                if (config.useLutEffect) liveEffects.createEffect()?.let { addEffect(it) }
             }
             .build()
         return UseCases(preview, capture, group)
@@ -221,6 +221,10 @@ class CameraXController(
 
     override fun zoomBy(factor: Float) {
         setZoomRatio(_info.value.zoomRatio * factor)
+    }
+
+    override fun setLut(lut: com.litecam.app.filter.Lut3D?, strength: Float) {
+        liveEffects.update(lut, strength)
     }
 
     override fun setExposureIndex(index: Int) {

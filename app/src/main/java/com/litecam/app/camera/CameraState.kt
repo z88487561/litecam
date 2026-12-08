@@ -38,4 +38,6 @@ data class CameraConfig(
     /** 拍攝解析度長邊，0 = 感光元件最大。 */
     val targetLongEdge: Int,
     val flash: FlashSetting,
+    /** 選了 LUT：把 GPU 預覽管線掛進 CameraX。 */
+    val useLutEffect: Boolean = false,
 )

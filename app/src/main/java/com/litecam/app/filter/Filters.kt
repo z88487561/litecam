@@ -75,7 +75,11 @@ object Filters {
 
     private val byId = all.associateBy { it.id }
 
-    fun label(id: String?): String = id?.let { byId[it]?.label } ?: "原色"
+    fun label(id: String?): String = when {
+        id == null -> "原色"
+        id.startsWith("lut:") -> id.removePrefix("lut:")
+        else -> byId[id]?.label ?: "原色"
+    }
 
     /** strength 0..1：0 = 原色，1 = 完整效果。 */
     fun colorMatrix(id: String, strength: Float): ColorMatrix? {

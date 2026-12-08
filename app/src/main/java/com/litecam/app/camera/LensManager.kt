@@ -103,6 +103,35 @@ object LensManager {
             }
             .build()
 
+    /** 除錯用：列出每顆相機與其實體鏡頭的原始參數。 */
+    fun diagnostics(context: Context): String = runCatching {
+        val cm = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+        buildString {
+            for (id in cm.cameraIdList) {
+                val c = cm.getCameraCharacteristics(id)
+                appendLine(describe(id, c, "相機"))
+                for (pid in c.physicalCameraIds) {
+                    val pc = runCatching { cm.getCameraCharacteristics(pid) }.getOrNull()
+                    if (pc != null) appendLine("   └ " + describe(pid, pc, "實體")) else appendLine("   └ [$pid] 無法讀取")
+                }
+            }
+        }
+    }.getOrElse { "無法讀取：${it.message}" }
+
+    private fun describe(id: String, c: CameraCharacteristics, kind: String): String {
+        val facing = when (c.get(CameraCharacteristics.LENS_FACING)) {
+            CameraCharacteristics.LENS_FACING_BACK -> "後"
+            CameraCharacteristics.LENS_FACING_FRONT -> "前"
+            else -> "?"
+        }
+        val f = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
+            ?.joinToString(",") { "%.1f".format(it) } ?: "-"
+        val sz = c.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+            ?.let { "%.2fx%.2f".format(it.width, it.height) } ?: "-"
+        val eq = equivFocal(c)?.let { "%.0fmm".format(it) } ?: "-"
+        return "[$id] $kind/$facing 焦距$f 感光$sz 等效$eq"
+    }
+
     fun formatZoom(z: Float): String =
         if (z % 1f == 0f) "${z.toInt()}×" else "%.1f×".format(z)
 }

@@ -19,8 +19,11 @@ import com.litecam.app.camera.AspectMode
 import com.litecam.app.camera.CameraConfig
 import com.litecam.app.camera.FlashSetting
 import com.litecam.app.capture.FilterProcessor
+import com.litecam.app.capture.LutProcessor
+import com.litecam.app.filter.LutRepository
 import com.litecam.app.capture.OutputOptions
 import com.litecam.app.capture.PhotoProcessor
+import com.litecam.app.filter.Filters
 import com.litecam.app.filter.ScenePresets
 import com.litecam.app.settings.SceneMode
 import com.litecam.app.settings.CameraSettings
@@ -34,6 +37,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -52,6 +57,7 @@ data class CameraUiState(
     val thumb: Bitmap? = null,
     val message: String? = null,
     val pendingSaves: Int = 0,
+    val lutNames: List<String> = emptyList(),
 )
 
 class CameraViewModel(private val app: App) : ViewModel() {
@@ -76,6 +82,17 @@ class CameraViewModel(private val app: App) : ViewModel() {
     @Volatile private var inSettings = false
 
     init {
+        // 匯入過的 LUT 清單
+        viewModelScope.launch(Dispatchers.IO) { refreshLuts() }
+
+        // 濾鏡設定變更 → 更新 GPU 預覽用的 LUT（選到 LUT 才有值，否則為 null）
+        viewModelScope.launch {
+            settings.map { it.filterId to it.filterStrength }.distinctUntilChanged().collect { (id, st) ->
+                val lut = if (LutRepository.isLut(id)) withContext(Dispatchers.IO) { c.luts.load(id) } else null
+                camera.setLut(lut, st)
+            }
+        }
+
         // 存檔 worker：拍照與壓縮/寫檔分開，連拍時不會被存檔卡住
         viewModelScope.launch(Dispatchers.IO) {
             for ((tmp, snap) in saveQueue) {
@@ -108,10 +125,12 @@ class CameraViewModel(private val app: App) : ViewModel() {
                     front = s.useFrontCamera,
                     aspect = s.aspect,
                     fullRatio = fullRatio,
-                    autoLensSwitch = s.autoLensSwitch,
+                    // 鎖定鏡頭在 S25U 上無法可靠運作（實體鏡頭資料不正確），先一律使用自動切換
+                    autoLensSwitch = true,
                     lensId = s.selectedLensId,
                     targetLongEdge = if (s.alsoSaveOriginal) 0 else s.maxLongEdge,
                     flash = if (s.useFrontCamera && s.flash == FlashSetting.TORCH) FlashSetting.OFF else s.flash,
+                    useLutEffect = LutRepository.isLut(s.filterId),
                 )
             )
         } catch (e: Exception) {
@@ -173,6 +192,35 @@ class CameraViewModel(private val app: App) : ViewModel() {
     }
 
     fun showMessage(msg: String) = postMessage(msg)
+
+    // ---------- LUT 匯入 ----------
+    private fun refreshLuts() {
+        val names = c.luts.names()
+        _ui.update { it.copy(lutNames = names) }
+    }
+
+    fun importLut(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val id = c.luts.import(uri)
+                refreshLuts()
+                withContext(Dispatchers.Main) {
+                    update { it.copy(filterId = id, filterStrength = 1f, sceneMode = SceneMode.AUTO) }
+                }
+                postMessage("已匯入 LUT：${Filters.label(id)}")
+            } catch (e: Exception) {
+                postMessage("LUT 匯入失敗：${e.message}")
+            }
+        }
+    }
+
+    fun deleteLut(id: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            c.luts.delete(id)
+            refreshLuts()
+            if (settingsRepo.value.filterId == id) withContext(Dispatchers.Main) { setFilter(null) }
+        }
+    }
 
     fun update(block: (CameraSettings) -> CameraSettings) = settingsRepo.update(block)
 
@@ -250,9 +298,12 @@ class CameraViewModel(private val app: App) : ViewModel() {
                 c.saver.save(tmp.readBytes(), "${name}_orig.jpg", s.saveTreeUri)
             }
             // 套用「拍攝當下」的濾鏡設定（存檔排隊期間改設定也不會影響這張）
-            val perShot: List<PhotoProcessor> =
-                if (s.filterId != null && s.filterStrength > 0f) listOf(FilterProcessor(s.filterId, s.filterStrength))
-                else emptyList()
+            val perShot: List<PhotoProcessor> = when {
+                s.filterId == null || s.filterStrength <= 0f -> emptyList()
+                LutRepository.isLut(s.filterId) ->
+                    c.luts.load(s.filterId)?.let { listOf(LutProcessor(it, s.filterStrength)) } ?: emptyList()
+                else -> listOf(FilterProcessor(s.filterId, s.filterStrength))
+            }
             val bytes = c.pipeline.process(
                 tmp,
                 OutputOptions(
