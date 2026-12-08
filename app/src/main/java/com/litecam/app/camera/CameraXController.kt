@@ -1,6 +1,7 @@
 package com.litecam.app.camera
 
 import android.content.Context
+import android.util.Log
 import android.util.Rational
 import android.util.Size
 import android.view.OrientationEventListener
@@ -74,23 +75,9 @@ class CameraXController(
     private suspend fun provider(): ProcessCameraProvider =
         provider ?: ProcessCameraProvider.getInstance(app).awaitOn(app).also { provider = it }
 
-    override suspend fun bind(owner: LifecycleOwner, previewView: PreviewView, config: CameraConfig) {
-        val p = provider()
-        previewRef = WeakReference(previewView)
+    private class UseCases(val preview: Preview, val capture: ImageCapture, val group: UseCaseGroup)
 
-        val backLenses = LensManager.listBackLenses(p.availableCameraInfos)
-        val canPickLens = !config.front && !config.autoLensSwitch && backLenses.size >= 2
-        val lensId: String? = if (canPickLens) {
-            config.lensId?.takeIf { id -> backLenses.any { it.id == id } }
-                ?: LensManager.mainLensId(backLenses)
-        } else null
-
-        val selector = when {
-            config.front -> CameraSelector.DEFAULT_FRONT_CAMERA
-            lensId != null -> LensManager.selectorFor(lensId)
-            else -> CameraSelector.DEFAULT_BACK_CAMERA
-        }
-
+    private fun buildUseCases(previewView: PreviewView, config: CameraConfig): UseCases {
         // 取像比例：4:3 或 16:9；1:1、全螢幕由 ViewPort 裁切
         val ratioStrategy = if (config.aspect.use169)
             AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY
@@ -139,30 +126,67 @@ class CameraXController(
                 liveEffects.createEffect(null, 0f)?.let { addEffect(it) }
             }
             .build()
+        return UseCases(preview, capture, group)
+    }
+
+    override suspend fun bind(owner: LifecycleOwner, previewView: PreviewView, config: CameraConfig) {
+        val p = provider()
+        previewRef = WeakReference(previewView)
+
+        val backLenses = LensManager.listBackLenses(app, p.availableCameraInfos)
+        val canPickLens = !config.front && !config.autoLensSwitch && backLenses.size >= 2
+        val lens: LensOption? = if (canPickLens) {
+            val wanted = config.lensId ?: LensManager.mainLensId(backLenses)
+            backLenses.firstOrNull { it.id == wanted } ?: backLenses.firstOrNull()
+        } else null
+
+        // 依序嘗試：鎖定鏡頭的各種 selector，最後退回預設後鏡頭
+        val selectors: List<CameraSelector> = when {
+            config.front -> listOf(CameraSelector.DEFAULT_FRONT_CAMERA)
+            lens != null -> LensManager.selectorsFor(lens) + CameraSelector.DEFAULT_BACK_CAMERA
+            else -> listOf(CameraSelector.DEFAULT_BACK_CAMERA)
+        }
 
         clearZoomObserver()
-        p.unbindAll()
-        val cam = p.bindToLifecycle(owner, selector, group)
-        camera = cam
+        var cam: Camera? = null
+        var capture: ImageCapture? = null
+        var usedIndex = -1
+        for ((i, sel) in selectors.withIndex()) {
+            val uc = buildUseCases(previewView, config)
+            try {
+                p.unbindAll()
+                cam = p.bindToLifecycle(owner, sel, uc.group)
+                capture = uc.capture
+                usedIndex = i
+                break
+            } catch (e: Exception) {
+                Log.w("LiteCam", "bind with selector #$i failed", e)
+            }
+        }
+        val boundCam = cam ?: error("無法綁定相機")
+        val lockFailed = lens != null && usedIndex == selectors.lastIndex
+
+        this.camera = boundCam
         imageCapture = capture
         orientationListener.enable()
 
-        cam.cameraControl.enableTorch(config.flash == FlashSetting.TORCH)
+        boundCam.cameraControl.enableTorch(config.flash == FlashSetting.TORCH)
 
-        val ev = cam.cameraInfo.exposureState
+        val ev = boundCam.cameraInfo.exposureState
         _info.update {
             it.copy(
                 evIndex = 0,
                 evMin = if (ev.isExposureCompensationSupported) ev.exposureCompensationRange.lower else 0,
                 evMax = if (ev.isExposureCompensationSupported) ev.exposureCompensationRange.upper else 0,
                 evStep = ev.exposureCompensationStep.toFloat(),
-                hasFlash = cam.cameraInfo.hasFlashUnit(),
+                hasFlash = boundCam.cameraInfo.hasFlashUnit(),
                 lenses = backLenses,
-                boundLensId = lensId,
+                boundLensId = if (lens != null && !lockFailed) lens.id else null,
+                lockFailed = lockFailed,
             )
         }
 
-        val live = cam.cameraInfo.zoomState
+        val live = boundCam.cameraInfo.zoomState
         val obs = Observer<ZoomState> { z ->
             _info.update { it.copy(zoomRatio = z.zoomRatio, minZoom = z.minZoomRatio, maxZoom = z.maxZoomRatio) }
         }

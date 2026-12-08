@@ -13,7 +13,7 @@ android {
         minSdk = 29          // 29+: MediaStore 免儲存權限寫入、不必處理舊版 WRITE_EXTERNAL_STORAGE
         targetSdk = 35
         versionCode = 1
-        versionName = "0.1.0"
+        versionName = "0.2.0"
     }
 
     buildTypes {

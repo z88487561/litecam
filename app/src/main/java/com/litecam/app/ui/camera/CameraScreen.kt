@@ -1,6 +1,9 @@
 package com.litecam.app.ui.camera
 
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.Paint
 import android.util.Rational
+import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.Canvas
@@ -9,6 +12,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -30,6 +35,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -53,6 +59,10 @@ import androidx.lifecycle.Observer
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.litecam.app.camera.AspectMode
 import com.litecam.app.camera.LensManager
+import com.litecam.app.filter.Filters
+import com.litecam.app.filter.ScenePresets
+import com.litecam.app.settings.CameraSettings
+import com.litecam.app.settings.SceneMode
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -70,11 +80,28 @@ fun CameraScreen(
     val ui by vm.ui.collectAsStateWithLifecycle()
     val level by vm.level.collectAsStateWithLifecycle()
 
-    val previewView = remember {
+    // 開啟濾鏡時改用 TextureView（COMPATIBLE），才能對預覽即時套色；沒濾鏡時維持較快的 SurfaceView。
+    val needsTexture = s.filterId != null
+    val previewView = remember(needsTexture) {
         PreviewView(context).apply {
             scaleType = PreviewView.ScaleType.FILL_CENTER
-            implementationMode = PreviewView.ImplementationMode.PERFORMANCE
+            implementationMode = if (needsTexture) PreviewView.ImplementationMode.COMPATIBLE
+            else PreviewView.ImplementationMode.PERFORMANCE
         }
+    }
+
+    // 預覽即時濾鏡（與成品照片使用同一組 ColorMatrix）
+    LaunchedEffect(previewView, s.filterId, s.filterStrength) {
+        val cm = s.filterId?.let { Filters.colorMatrix(it, s.filterStrength) }
+        if (cm != null) {
+            previewView.setLayerType(View.LAYER_TYPE_HARDWARE, Paint().apply { colorFilter = ColorMatrixColorFilter(cm) })
+        } else {
+            previewView.setLayerType(View.LAYER_TYPE_NONE, null)
+        }
+    }
+    var showFilters by remember { mutableStateOf(false) }
+    LaunchedEffect(info.lockFailed) {
+        if (info.lockFailed) vm.showMessage("此裝置不允許鎖定該鏡頭，已改回自動鏡頭")
     }
 
     // 第一幀出現 → 通知 ViewModel（收起 splash、背景暖機）
@@ -99,7 +126,7 @@ fun CameraScreen(
         // 這些設定改變就重新綁定（閃光燈不需要，直接即時套用）
         LaunchedEffect(
             s.useFrontCamera, s.aspect, s.autoLensSwitch, s.selectedLensId,
-            s.maxLongEdge, s.alsoSaveOriginal, fullRatio
+            s.maxLongEdge, s.alsoSaveOriginal, fullRatio, previewView
         ) { vm.bind(activity, previewView, fullRatio) }
 
         // ---------- 預覽區 ----------
@@ -108,7 +135,7 @@ fun CameraScreen(
             .aspectRatio(s.aspect.num.toFloat() / s.aspect.den)
 
         Box(previewModifier.clipToBounds().background(Color.Black)) {
-            AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
+            key(previewView) { AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize()) }
 
             GridOverlay(s.grid, Modifier.fillMaxSize())
             if (s.levelEnabled) LevelOverlay(level, Modifier.fillMaxSize())
@@ -194,6 +221,16 @@ fun CameraScreen(
                 }
             }
 
+            // 濾鏡 / 場景面板
+            if (showFilters) {
+                FilterPanel(
+                    s = s,
+                    onScene = { vm.setScene(it) },
+                    onFilter = { vm.setFilter(it) },
+                    onStrength = { vm.setFilterStrength(it) },
+                )
+            }
+
             // 縮放／鏡頭按鈕
             ZoomRow(vm = vm, autoSwitch = s.autoLensSwitch, front = s.useFrontCamera)
 
@@ -203,6 +240,10 @@ fun CameraScreen(
                 Chip(if (s.timerSec == 0) "⏱關" else "⏱${s.timerSec}秒", s.timerSec > 0) { vm.cycleTimer() }
                 Chip(s.aspect.label) { vm.cycleAspect() }
                 Chip("連拍", s.burst) { vm.toggleBurst() }
+                Chip(
+                    if (s.filterId == null) "🎨濾鏡" else "🎨${Filters.label(s.filterId)}",
+                    s.filterId != null || showFilters
+                ) { showFilters = !showFilters }
                 if (info.lenses.size >= 2 && !s.useFrontCamera) {
                     Chip(if (s.autoLensSwitch) "自動鏡頭" else "鎖定鏡頭", !s.autoLensSwitch) {
                         vm.update { it.copy(autoLensSwitch = !it.autoLensSwitch) }
@@ -251,6 +292,8 @@ private fun ZoomRow(vm: CameraViewModel, autoSwitch: Boolean, front: Boolean) {
             .map { LensManager.formatZoom(it) to it }
     }
     if (presets.isEmpty()) return
+    // 鎖定鏡頭時，ZoomState 是「該鏡頭自己的」倍率；乘上鏡頭倍率才是相對主鏡頭的實際倍率
+    val shownScale = if (lockMode) info.lenses.firstOrNull { it.id == info.boundLensId }?.zoomHint ?: 1f else 1f
 
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         presets.forEach { (label, zoom) ->
@@ -264,7 +307,7 @@ private fun ZoomRow(vm: CameraViewModel, autoSwitch: Boolean, front: Boolean) {
             }
         }
         Text(
-            "%.1f×".format(info.zoomRatio), color = Color.White, fontSize = 12.sp,
+            "%.1f×".format(info.zoomRatio * shownScale), color = Color.White, fontSize = 12.sp,
             modifier = Modifier.padding(start = 6.dp)
         )
     }
@@ -314,5 +357,47 @@ private fun ShutterButton(
             if (burst) Accent else Color.White,
             radius = (r - 10.dp.toPx()) * if (pressed) 0.86f else 1f
         )
+    }
+}
+
+@Composable
+private fun FilterPanel(
+    s: CameraSettings,
+    onScene: (SceneMode) -> Unit,
+    onFilter: (String?) -> Unit,
+    onStrength: (Float) -> Unit,
+) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        // 場景（預設濾鏡組合）
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            SceneMode.values().forEach { m -> Chip(ScenePresets.label(m), s.sceneMode == m && (m == SceneMode.AUTO || s.filterId != null)) { onScene(m) } }
+        }
+        // 濾鏡
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Chip("原色", s.filterId == null) { onFilter(null) }
+            Filters.all.filter { !it.isScene }.forEach { f -> Chip(f.label, s.filterId == f.id) { onFilter(f.id) } }
+        }
+        // 強度
+        if (s.filterId != null) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 28.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("強度", color = Accent, fontSize = 12.sp)
+                Slider(
+                    value = s.filterStrength,
+                    onValueChange = onStrength,
+                    colors = SliderDefaults.colors(thumbColor = Accent, activeTrackColor = Accent),
+                    modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                )
+                Text("${(s.filterStrength * 100).roundToInt()}%", color = Color.White, fontSize = 12.sp)
+            }
+        }
     }
 }

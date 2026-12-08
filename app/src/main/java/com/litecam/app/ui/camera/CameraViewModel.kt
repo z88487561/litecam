@@ -18,7 +18,11 @@ import com.litecam.app.App
 import com.litecam.app.camera.AspectMode
 import com.litecam.app.camera.CameraConfig
 import com.litecam.app.camera.FlashSetting
+import com.litecam.app.capture.FilterProcessor
 import com.litecam.app.capture.OutputOptions
+import com.litecam.app.capture.PhotoProcessor
+import com.litecam.app.filter.ScenePresets
+import com.litecam.app.settings.SceneMode
 import com.litecam.app.settings.CameraSettings
 import com.litecam.app.settings.VolumeKeyAction
 import com.litecam.app.sensor.LevelState
@@ -64,7 +68,7 @@ class CameraViewModel(private val app: App) : ViewModel() {
     val level: StateFlow<LevelState> = c.level.flow()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(2000), LevelState())
 
-    private val saveQueue = Channel<File>(Channel.UNLIMITED)
+    private val saveQueue = Channel<Pair<File, CameraSettings>>(Channel.UNLIMITED)
     private val counter = AtomicInteger(0)
     private var timerJob: Job? = null
     private var burstJob: Job? = null
@@ -74,8 +78,8 @@ class CameraViewModel(private val app: App) : ViewModel() {
     init {
         // 存檔 worker：拍照與壓縮/寫檔分開，連拍時不會被存檔卡住
         viewModelScope.launch(Dispatchers.IO) {
-            for (tmp in saveQueue) {
-                runCatching { saveOne(tmp) }.onFailure {
+            for ((tmp, snap) in saveQueue) {
+                runCatching { saveOne(tmp, snap) }.onFailure {
                     Log.e(TAG, "save failed", it)
                     postMessage("存檔失敗：${it.message}")
                 }
@@ -158,6 +162,18 @@ class CameraViewModel(private val app: App) : ViewModel() {
 
     fun toggleBurst() = update { it.copy(burst = !it.burst) }
 
+    // ---------- 濾鏡 / 場景 ----------
+    fun setFilter(id: String?) = update { it.copy(filterId = id, sceneMode = SceneMode.AUTO) }
+
+    fun setFilterStrength(v: Float) = update { it.copy(filterStrength = v.coerceIn(0f, 1f)) }
+
+    fun setScene(mode: SceneMode) {
+        val p = ScenePresets.of(mode)
+        update { it.copy(sceneMode = mode, filterId = p.filterId, filterStrength = p.strength) }
+    }
+
+    fun showMessage(msg: String) = postMessage(msg)
+
     fun update(block: (CameraSettings) -> CameraSettings) = settingsRepo.update(block)
 
     // ---------- 拍照 ----------
@@ -195,7 +211,7 @@ class CameraViewModel(private val app: App) : ViewModel() {
         try {
             val tmp = camera.capture()
             _ui.update { it.copy(pendingSaves = it.pendingSaves + 1) }
-            saveQueue.trySend(tmp)
+            saveQueue.trySend(tmp to s)
         } catch (e: Exception) {
             Log.e(TAG, "capture failed", e)
             postMessage("拍攝失敗")
@@ -226,20 +242,24 @@ class CameraViewModel(private val app: App) : ViewModel() {
     }
 
     // ---------- 存檔 ----------
-    private suspend fun saveOne(tmp: File) {
-        val s = settingsRepo.value
+    private suspend fun saveOne(tmp: File, s: CameraSettings) {
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val name = "LC_${stamp}_${"%03d".format(counter.incrementAndGet() % 1000)}"
         try {
             if (s.alsoSaveOriginal) {
                 c.saver.save(tmp.readBytes(), "${name}_orig.jpg", s.saveTreeUri)
             }
+            // 套用「拍攝當下」的濾鏡設定（存檔排隊期間改設定也不會影響這張）
+            val perShot: List<PhotoProcessor> =
+                if (s.filterId != null && s.filterStrength > 0f) listOf(FilterProcessor(s.filterId, s.filterStrength))
+                else emptyList()
             val bytes = c.pipeline.process(
                 tmp,
                 OutputOptions(
                     targetBytes = if (s.targetSizeKb > 0) s.targetSizeKb * 1024L else 0L,
                     maxLongEdge = s.maxLongEdge,
-                )
+                ),
+                perShot
             )
             val uri = c.saver.save(bytes, "$name.jpg", s.saveTreeUri)
             settingsRepo.lastPhotoUri = uri.toString()

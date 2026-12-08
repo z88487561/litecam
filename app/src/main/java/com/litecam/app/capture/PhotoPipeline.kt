@@ -14,8 +14,9 @@ data class OutputOptions(
 class PhotoPipeline(
     private val processors: () -> List<PhotoProcessor> = { emptyList() },
 ) {
-    fun process(src: File, opt: OutputOptions): ByteArray {
-        val procs = processors()
+    /** perShot：只對這一張照片生效的處理（例如拍攝當下選的濾鏡）。 */
+    fun process(src: File, opt: OutputOptions, perShot: List<PhotoProcessor> = emptyList()): ByteArray {
+        val procs = processors() + perShot
         val (w, h) = SizeReducer.readSize(src)
         val needResize = opt.maxLongEdge > 0 && max(w, h) > opt.maxLongEdge
         val needShrink = opt.targetBytes > 0 && src.length() > opt.targetBytes

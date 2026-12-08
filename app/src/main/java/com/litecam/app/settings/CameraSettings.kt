@@ -8,8 +8,8 @@ enum class VolumeKeyAction(val label: String) { SHUTTER("快門"), ZOOM("縮放"
 enum class ShutterSoundType(val label: String) { OFF("靜音"), SYSTEM("系統快門聲"), CLICK("機械喀嚓"), SOFT("輕柔") }
 enum class ThemeMode(val label: String) { SYSTEM("跟隨系統"), LIGHT("淺色"), DARK("深色") }
 
-/** P2 預留：場景模式（目前 UI 未開放）。 */
-enum class SceneMode { AUTO, LANDSCAPE, PORTRAIT, NIGHT }
+/** 場景模式：對應一組預設濾鏡（見 ScenePresets）。 */
+enum class SceneMode { AUTO, LANDSCAPE, PORTRAIT, NIGHT, FOOD }
 
 data class CameraSettings(
     // 拍攝
