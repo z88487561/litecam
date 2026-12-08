@@ -1,0 +1,288 @@
+package com.litecam.app.ui.camera
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.os.Process
+import android.os.SystemClock
+import android.util.Log
+import android.util.Rational
+import androidx.camera.view.PreviewView
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.litecam.app.App
+import com.litecam.app.camera.AspectMode
+import com.litecam.app.camera.CameraConfig
+import com.litecam.app.camera.FlashSetting
+import com.litecam.app.capture.OutputOptions
+import com.litecam.app.settings.CameraSettings
+import com.litecam.app.settings.VolumeKeyAction
+import com.litecam.app.sensor.LevelState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
+
+data class CameraUiState(
+    val previewReady: Boolean = false,
+    val countdown: Int = 0,
+    val showExposure: Boolean = false,
+    val thumb: Bitmap? = null,
+    val message: String? = null,
+    val pendingSaves: Int = 0,
+)
+
+class CameraViewModel(private val app: App) : ViewModel() {
+    private val c = app.container
+    private val settingsRepo = c.settings
+    private val camera = c.camera
+
+    val settings: StateFlow<CameraSettings> = settingsRepo.flow
+    val camInfo = camera.info
+
+    private val _ui = MutableStateFlow(CameraUiState())
+    val ui: StateFlow<CameraUiState> = _ui.asStateFlow()
+
+    val level: StateFlow<LevelState> = c.level.flow()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(2000), LevelState())
+
+    private val saveQueue = Channel<File>(Channel.UNLIMITED)
+    private val counter = AtomicInteger(0)
+    private var timerJob: Job? = null
+    private var burstJob: Job? = null
+    private var exposureHideJob: Job? = null
+    @Volatile private var inSettings = false
+
+    init {
+        // 存檔 worker：拍照與壓縮/寫檔分開，連拍時不會被存檔卡住
+        viewModelScope.launch(Dispatchers.IO) {
+            for (tmp in saveQueue) {
+                runCatching { saveOne(tmp) }.onFailure {
+                    Log.e(TAG, "save failed", it)
+                    postMessage("存檔失敗：${it.message}")
+                }
+                _ui.update { it.copy(pendingSaves = (it.pendingSaves - 1).coerceAtLeast(0)) }
+            }
+        }
+    }
+
+    // ---------- 啟動 ----------
+    fun onPreviewStreaming() {
+        if (_ui.value.previewReady) return
+        _ui.update { it.copy(previewReady = true) }
+        Log.i(TAG, "cold start → first frame: ${SystemClock.elapsedRealtime() - Process.getStartElapsedRealtime()} ms")
+        viewModelScope.launch(Dispatchers.Default) {
+            c.sound.warmUp()
+            settingsRepo.lastPhotoUri?.let { loadThumb(Uri.parse(it)) }
+        }
+    }
+
+    suspend fun bind(owner: LifecycleOwner, pv: PreviewView, fullRatio: Rational) {
+        val s = settingsRepo.value
+        try {
+            camera.bind(
+                owner, pv,
+                CameraConfig(
+                    front = s.useFrontCamera,
+                    aspect = s.aspect,
+                    fullRatio = fullRatio,
+                    autoLensSwitch = s.autoLensSwitch,
+                    lensId = s.selectedLensId,
+                    targetLongEdge = if (s.alsoSaveOriginal) 0 else s.maxLongEdge,
+                    flash = if (s.useFrontCamera && s.flash == FlashSetting.TORCH) FlashSetting.OFF else s.flash,
+                )
+            )
+        } catch (e: Exception) {
+            Log.e(TAG, "bind failed", e)
+            postMessage("相機啟動失敗")
+        }
+    }
+
+    fun setInSettings(v: Boolean) { inSettings = v }
+
+    // ---------- 相機控制 ----------
+    fun focusAt(x: Float, y: Float) {
+        camera.focusAt(x, y)
+        _ui.update { it.copy(showExposure = true) }
+        exposureHideJob?.cancel()
+        exposureHideJob = viewModelScope.launch { delay(3500); _ui.update { it.copy(showExposure = false) } }
+    }
+
+    fun setExposure(index: Int) {
+        camera.setExposureIndex(index)
+        exposureHideJob?.cancel()
+        exposureHideJob = viewModelScope.launch { delay(3500); _ui.update { it.copy(showExposure = false) } }
+    }
+
+    fun zoomBy(f: Float) = camera.zoomBy(f)
+    fun setZoom(r: Float) = camera.setZoomRatio(r)
+
+    fun selectLens(id: String) = update { it.copy(selectedLensId = id) }
+    fun toggleCamera() = update { it.copy(useFrontCamera = !it.useFrontCamera) }
+
+    fun cycleFlash() {
+        val order = FlashSetting.values()
+        val next = order[(settingsRepo.value.flash.ordinal + 1) % order.size]
+        update { it.copy(flash = next) }
+        camera.setFlash(next)
+    }
+
+    fun cycleTimer() {
+        val steps = listOf(0, 3, 5, 10)
+        val cur = settingsRepo.value.timerSec
+        update { it.copy(timerSec = steps[(steps.indexOf(cur) + 1) % steps.size]) }
+    }
+
+    fun cycleAspect() {
+        val order = AspectMode.values()
+        update { it.copy(aspect = order[(it.aspect.ordinal + 1) % order.size]) }
+    }
+
+    fun toggleBurst() = update { it.copy(burst = !it.burst) }
+
+    fun update(block: (CameraSettings) -> CameraSettings) = settingsRepo.update(block)
+
+    // ---------- 拍照 ----------
+    fun onShutter() {
+        if (timerJob?.isActive == true) {            // 倒數中再按一次 = 取消
+            timerJob?.cancel(); _ui.update { it.copy(countdown = 0) }; return
+        }
+        val t = settingsRepo.value.timerSec
+        timerJob = viewModelScope.launch {
+            if (t > 0) {
+                for (i in t downTo 1) {
+                    _ui.update { it.copy(countdown = i) }
+                    c.sound.playTick(settingsRepo.value.shutterVolume)
+                    delay(1000)
+                }
+                _ui.update { it.copy(countdown = 0) }
+            }
+            captureOnce()
+        }
+    }
+
+    fun startBurst() {
+        if (burstJob?.isActive == true) return
+        burstJob = viewModelScope.launch {
+            var n = 0
+            while (isActive && n < MAX_BURST) { captureOnce(); n++ }
+        }
+    }
+
+    fun stopBurst() { burstJob?.cancel() }
+
+    private suspend fun captureOnce() {
+        val s = settingsRepo.value
+        c.sound.playShutter(s.shutterSound, s.shutterVolume)
+        try {
+            val tmp = camera.capture()
+            _ui.update { it.copy(pendingSaves = it.pendingSaves + 1) }
+            saveQueue.trySend(tmp)
+        } catch (e: Exception) {
+            Log.e(TAG, "capture failed", e)
+            postMessage("拍攝失敗")
+        }
+    }
+
+    // ---------- 音量鍵 ----------
+    /** 回傳 true 表示已處理（Activity 要吃掉按鍵，避免系統音量條跳出）。 */
+    fun onVolumeKeyDown(up: Boolean, repeat: Int): Boolean {
+        if (inSettings) return false
+        val s = settingsRepo.value
+        return when (s.volumeKey) {
+            VolumeKeyAction.OFF -> false
+            VolumeKeyAction.ZOOM -> { zoomBy(if (up) 1.08f else 0.93f); true }
+            VolumeKeyAction.SHUTTER -> {
+                if (repeat == 0) { if (s.burst) startBurst() else onShutter() }
+                true
+            }
+        }
+    }
+
+    fun onVolumeKeyUp(): Boolean {
+        if (inSettings) return false
+        val s = settingsRepo.value
+        if (s.volumeKey == VolumeKeyAction.OFF) return false
+        if (s.volumeKey == VolumeKeyAction.SHUTTER && s.burst) stopBurst()
+        return true
+    }
+
+    // ---------- 存檔 ----------
+    private suspend fun saveOne(tmp: File) {
+        val s = settingsRepo.value
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val name = "LC_${stamp}_${"%03d".format(counter.incrementAndGet() % 1000)}"
+        try {
+            if (s.alsoSaveOriginal) {
+                c.saver.save(tmp.readBytes(), "${name}_orig.jpg", s.saveTreeUri)
+            }
+            val bytes = c.pipeline.process(
+                tmp,
+                OutputOptions(
+                    targetBytes = if (s.targetSizeKb > 0) s.targetSizeKb * 1024L else 0L,
+                    maxLongEdge = s.maxLongEdge,
+                )
+            )
+            val uri = c.saver.save(bytes, "$name.jpg", s.saveTreeUri)
+            settingsRepo.lastPhotoUri = uri.toString()
+            loadThumb(uri)
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    // ---------- 縮圖 / 相簿 ----------
+    fun lastPhotoUri(): Uri? = settingsRepo.lastPhotoUri?.let(Uri::parse)
+
+    private suspend fun loadThumb(uri: Uri) = withContext(Dispatchers.IO) {
+        runCatching {
+            val resolver = app.contentResolver
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+            var sample = 1
+            while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 256) sample *= 2
+            val bmp = resolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
+            }
+            if (bmp != null) _ui.update { it.copy(thumb = bmp) }
+        }
+    }
+
+    private fun postMessage(msg: String) {
+        _ui.update { it.copy(message = msg) }
+    }
+
+    fun clearMessage() { _ui.update { it.copy(message = null) } }
+
+    override fun onCleared() {
+        saveQueue.close()
+        camera.unbind()
+    }
+
+    companion object {
+        private const val TAG = "LiteCam"
+        private const val MAX_BURST = 30
+
+        val Factory = viewModelFactory {
+            initializer { CameraViewModel(this[APPLICATION_KEY] as App) }
+        }
+    }
+}

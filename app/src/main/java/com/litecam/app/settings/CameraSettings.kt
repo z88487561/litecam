@@ -1,0 +1,44 @@
+package com.litecam.app.settings
+
+import com.litecam.app.camera.AspectMode
+import com.litecam.app.camera.FlashSetting
+
+enum class GridMode(val label: String) { OFF("關閉"), THIRDS("九宮格"), CENTER("中心十字") }
+enum class VolumeKeyAction(val label: String) { SHUTTER("快門"), ZOOM("縮放"), OFF("無動作") }
+enum class ShutterSoundType(val label: String) { OFF("靜音"), SYSTEM("系統快門聲"), CLICK("機械喀嚓"), SOFT("輕柔") }
+enum class ThemeMode(val label: String) { SYSTEM("跟隨系統"), LIGHT("淺色"), DARK("深色") }
+
+/** P2 預留：場景模式（目前 UI 未開放）。 */
+enum class SceneMode { AUTO, LANDSCAPE, PORTRAIT, NIGHT }
+
+data class CameraSettings(
+    // 拍攝
+    val useFrontCamera: Boolean = false,
+    val aspect: AspectMode = AspectMode.R4_3,
+    val flash: FlashSetting = FlashSetting.OFF,
+    val timerSec: Int = 0,
+    val burst: Boolean = false,
+    val grid: GridMode = GridMode.THIRDS,
+    val levelEnabled: Boolean = true,
+    /** true：邏輯多鏡頭（縮放時由系統自動切換）；false：鎖定單一實體鏡頭，只做數位縮放。 */
+    val autoLensSwitch: Boolean = true,
+    val selectedLensId: String? = null,
+    val volumeKey: VolumeKeyAction = VolumeKeyAction.SHUTTER,
+    // 聲音
+    val shutterSound: ShutterSoundType = ShutterSoundType.CLICK,
+    val shutterVolume: Float = 0.8f,
+    // 輸出（小檔）
+    /** 目標檔案大小上限（KB），0 = 不限制。 */
+    val targetSizeKb: Int = 400,
+    /** 長邊像素上限，0 = 不限制（1920 → 1920×1440 @4:3）。 */
+    val maxLongEdge: Int = 1920,
+    val alsoSaveOriginal: Boolean = false,
+    val saveTreeUri: String? = null,
+    // 介面
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val leftHanded: Boolean = false,
+    // ---- P2 預留欄位 ----
+    val filterId: String? = null,
+    val filterStrength: Float = 0.6f,
+    val sceneMode: SceneMode = SceneMode.AUTO,
+)
