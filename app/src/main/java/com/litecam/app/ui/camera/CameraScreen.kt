@@ -78,7 +78,7 @@ import kotlin.math.roundToInt
 fun CameraScreen(
     vm: CameraViewModel,
     onOpenSettings: () -> Unit,
-    onOpenGallery: (android.net.Uri) -> Unit,
+    onOpenGallery: () -> Unit,
 ) {
     val context = LocalContext.current
     val activity = context as ComponentActivity
@@ -296,7 +296,7 @@ fun CameraScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Thumbnail(ui.thumb) { vm.lastPhotoUri()?.let(onOpenGallery) }
+                    Thumbnail(ui.thumb) { onOpenGallery() }
                     ShutterButton(
                         burst = s.burst,
                         onTap = { vm.onShutter() },

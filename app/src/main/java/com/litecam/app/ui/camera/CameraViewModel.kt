@@ -26,6 +26,8 @@ import com.litecam.app.filter.LutRepository
 import com.litecam.app.capture.OutputOptions
 import com.litecam.app.capture.PhotoProcessor
 import com.litecam.app.filter.Filters
+import com.litecam.app.gallery.GalleryItem
+import com.litecam.app.util.ImageLoader
 import com.litecam.app.filter.ScenePresets
 import com.litecam.app.settings.SceneMode
 import com.litecam.app.settings.CameraSettings
@@ -394,17 +396,25 @@ class CameraViewModel(private val app: App) : ViewModel() {
     fun lastPhotoUri(): Uri? = settingsRepo.lastPhotoUri?.let(Uri::parse)
 
     private suspend fun loadThumb(uri: Uri) = withContext(Dispatchers.IO) {
-        runCatching {
-            val resolver = app.contentResolver
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-            var sample = 1
-            while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 256) sample *= 2
-            val bmp = resolver.openInputStream(uri)?.use {
-                BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
-            }
-            if (bmp != null) _ui.update { it.copy(thumb = bmp) }
+        // 依 EXIF 轉正：未經處理的原檔（沒濾鏡／LUT／鏡像）靠 EXIF 記錄方向，直接解碼會轉 90 度或左右相反
+        val loaded = ImageLoader.loadOriented(app, uri, 256)
+        if (loaded != null) _ui.update { it.copy(thumb = loaded.bitmap) }
+    }
+
+    // ---------- 相簿 ----------
+    suspend fun loadGallery(): List<GalleryItem> = withContext(Dispatchers.IO) {
+        c.gallery.list(settingsRepo.value.saveTreeUri)
+    }
+
+    /** 刪除一張；若刪的是最新一張，縮圖改成下一張。 */
+    suspend fun deletePhoto(item: GalleryItem): Boolean = withContext(Dispatchers.IO) {
+        val ok = c.gallery.delete(item)
+        if (ok && settingsRepo.lastPhotoUri == item.uri.toString()) {
+            val next = c.gallery.list(settingsRepo.value.saveTreeUri).firstOrNull()
+            settingsRepo.lastPhotoUri = next?.uri?.toString()
+            if (next != null) loadThumb(next.uri) else _ui.update { it.copy(thumb = null) }
         }
+        ok
     }
 
     private fun postMessage(msg: String) {

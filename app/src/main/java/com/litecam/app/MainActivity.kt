@@ -35,6 +35,7 @@ import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.litecam.app.ui.camera.CameraScreen
 import com.litecam.app.ui.camera.CameraViewModel
+import com.litecam.app.ui.gallery.GalleryScreen
 import com.litecam.app.ui.settings.SettingsScreen
 import com.litecam.app.ui.theme.LiteCamTheme
 
@@ -70,8 +71,9 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(Unit) { if (!granted) launcher.launch(Manifest.permission.CAMERA) }
 
         var showSettings by remember { mutableStateOf(false) }
-        LaunchedEffect(showSettings) { vm.setInSettings(showSettings) }
-        BackHandler(enabled = showSettings) { showSettings = false }
+        var showGallery by remember { mutableStateOf(false) }
+        LaunchedEffect(showSettings, showGallery) { vm.setInSettings(showSettings || showGallery) }
+        BackHandler(enabled = showSettings || showGallery) { showSettings = false; showGallery = false }
 
         when {
             !granted -> Column(
@@ -83,11 +85,12 @@ class MainActivity : ComponentActivity() {
                 Button(onClick = { launcher.launch(Manifest.permission.CAMERA) }) { Text("授予權限") }
             }
             showSettings -> SettingsScreen(vm = vm, onBack = { showSettings = false })
+            showGallery -> GalleryScreen(vm = vm, onBack = { showGallery = false })
             else -> Box(Modifier.fillMaxSize()) {
                 CameraScreen(
                     vm = vm,
                     onOpenSettings = { showSettings = true },
-                    onOpenGallery = { openGallery(it) },
+                    onOpenGallery = { showGallery = true },
                 )
             }
         }
