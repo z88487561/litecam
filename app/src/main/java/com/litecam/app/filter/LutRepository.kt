@@ -42,6 +42,19 @@ class LutRepository(private val context: Context) {
         return PREFIX + name
     }
 
+    /** 重新命名；成功回傳新的濾鏡 id。 */
+    fun rename(oldId: String, newName: String): String {
+        val old = oldId.removePrefix(PREFIX)
+        val name = newName.replace(Regex("[^\\p{L}\\p{N}_\\- ]"), "_").trim().take(40)
+        require(name.isNotBlank()) { "名稱不能是空的" }
+        if (name == old) return oldId
+        val target = File(dir, "$name.cube")
+        require(!target.exists()) { "已經有同名的 LUT" }
+        check(File(dir, "$old.cube").renameTo(target)) { "重新命名失敗" }
+        synchronized(cache) { cache.remove(old); cache.remove(name) }
+        return PREFIX + name
+    }
+
     fun delete(id: String) {
         val name = id.removePrefix(PREFIX)
         File(dir, "$name.cube").delete()

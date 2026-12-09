@@ -7,6 +7,7 @@ import android.os.Process
 import android.os.SystemClock
 import android.util.Log
 import android.util.Rational
+import androidx.camera.core.ImageCaptureException
 import androidx.camera.view.PreviewView
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ViewModel
@@ -20,6 +21,7 @@ import com.litecam.app.camera.CameraConfig
 import com.litecam.app.camera.FlashSetting
 import com.litecam.app.capture.FilterProcessor
 import com.litecam.app.capture.LutProcessor
+import com.litecam.app.capture.MirrorProcessor
 import com.litecam.app.filter.LutRepository
 import com.litecam.app.capture.OutputOptions
 import com.litecam.app.capture.PhotoProcessor
@@ -29,8 +31,11 @@ import com.litecam.app.settings.SceneMode
 import com.litecam.app.settings.CameraSettings
 import com.litecam.app.settings.VolumeKeyAction
 import com.litecam.app.sensor.LevelState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -42,6 +47,9 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -58,6 +66,10 @@ data class CameraUiState(
     val message: String? = null,
     val pendingSaves: Int = 0,
     val lutNames: List<String> = emptyList(),
+    /** 相機卡住／連續失敗時 +1，UI 會據此重新綁定相機。 */
+    val rebindTick: Int = 0,
+    /** 本次使用期間用過 LUT：GPU 管線保持掛著，之後在 LUT／無 LUT 間切換就不必重新綁定（避免閃一下）。 */
+    val lutEffectAttached: Boolean = false,
 )
 
 class CameraViewModel(private val app: App) : ViewModel() {
@@ -76,7 +88,9 @@ class CameraViewModel(private val app: App) : ViewModel() {
 
     private val saveQueue = Channel<Pair<File, CameraSettings>>(Channel.UNLIMITED)
     private val counter = AtomicInteger(0)
-    private var timerJob: Job? = null
+    private var countdownJob: Job? = null
+    private val captureMutex = Mutex()          // 一次只讓一張照片在拍攝中，其餘排隊
+    private var consecutiveFailures = 0
     private var burstJob: Job? = null
     private var exposureHideJob: Job? = null
     @Volatile private var inSettings = false
@@ -85,10 +99,16 @@ class CameraViewModel(private val app: App) : ViewModel() {
         // 匯入過的 LUT 清單
         viewModelScope.launch(Dispatchers.IO) { refreshLuts() }
 
-        // 濾鏡設定變更 → 更新 GPU 預覽用的 LUT（選到 LUT 才有值，否則為 null）
+        // 清掉上次殘留的拍照暫存檔
+        viewModelScope.launch(Dispatchers.IO) {
+            app.cacheDir.listFiles { f -> f.name.startsWith("cap_") }?.forEach { it.delete() }
+        }
+
+        // LUT 設定變更 → 更新 GPU 預覽用的 LUT
         viewModelScope.launch {
-            settings.map { it.filterId to it.filterStrength }.distinctUntilChanged().collect { (id, st) ->
-                val lut = if (LutRepository.isLut(id)) withContext(Dispatchers.IO) { c.luts.load(id) } else null
+            settings.map { it.lutId to it.lutStrength }.distinctUntilChanged().collect { (id, st) ->
+                if (id != null) _ui.update { it.copy(lutEffectAttached = true) }
+                val lut = if (id != null) withContext(Dispatchers.IO) { c.luts.load(id) } else null
                 camera.setLut(lut, st)
             }
         }
@@ -112,6 +132,7 @@ class CameraViewModel(private val app: App) : ViewModel() {
         Log.i(TAG, "cold start → first frame: ${SystemClock.elapsedRealtime() - Process.getStartElapsedRealtime()} ms")
         viewModelScope.launch(Dispatchers.Default) {
             c.sound.warmUp()
+            camera.refreshLenses()
             settingsRepo.lastPhotoUri?.let { loadThumb(Uri.parse(it)) }
         }
     }
@@ -130,7 +151,7 @@ class CameraViewModel(private val app: App) : ViewModel() {
                     lensId = s.selectedLensId,
                     targetLongEdge = if (s.alsoSaveOriginal) 0 else s.maxLongEdge,
                     flash = if (s.useFrontCamera && s.flash == FlashSetting.TORCH) FlashSetting.OFF else s.flash,
-                    useLutEffect = LutRepository.isLut(s.filterId),
+                    useLutEffect = s.lutId != null || _ui.value.lutEffectAttached,
                 )
             )
         } catch (e: Exception) {
@@ -193,11 +214,18 @@ class CameraViewModel(private val app: App) : ViewModel() {
 
     fun showMessage(msg: String) = postMessage(msg)
 
-    // ---------- LUT 匯入 ----------
+    // ---------- LUT（獨立於濾鏡）----------
     private fun refreshLuts() {
         val names = c.luts.names()
         _ui.update { it.copy(lutNames = names) }
     }
+
+    fun setLut(id: String?) {
+        if (id != null) _ui.update { it.copy(lutEffectAttached = true) }
+        update { it.copy(lutId = id) }
+    }
+
+    fun setLutStrength(v: Float) = update { it.copy(lutStrength = v.coerceIn(0f, 1f)) }
 
     fun importLut(uri: Uri) {
         viewModelScope.launch(Dispatchers.IO) {
@@ -205,7 +233,8 @@ class CameraViewModel(private val app: App) : ViewModel() {
                 val id = c.luts.import(uri)
                 refreshLuts()
                 withContext(Dispatchers.Main) {
-                    update { it.copy(filterId = id, filterStrength = 1f, sceneMode = SceneMode.AUTO) }
+                    _ui.update { it.copy(lutEffectAttached = true) }
+                    update { it.copy(lutId = id, lutStrength = 1f) }
                 }
                 postMessage("已匯入 LUT：${Filters.label(id)}")
             } catch (e: Exception) {
@@ -214,11 +243,23 @@ class CameraViewModel(private val app: App) : ViewModel() {
         }
     }
 
+    fun renameLut(oldId: String, newName: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val newId = c.luts.rename(oldId, newName)
+                refreshLuts()
+                if (settingsRepo.value.lutId == oldId) withContext(Dispatchers.Main) { update { it.copy(lutId = newId) } }
+            } catch (e: Exception) {
+                postMessage("重新命名失敗：${e.message}")
+            }
+        }
+    }
+
     fun deleteLut(id: String) {
         viewModelScope.launch(Dispatchers.IO) {
             c.luts.delete(id)
             refreshLuts()
-            if (settingsRepo.value.filterId == id) withContext(Dispatchers.Main) { setFilter(null) }
+            if (settingsRepo.value.lutId == id) withContext(Dispatchers.Main) { update { it.copy(lutId = null) } }
         }
     }
 
@@ -226,28 +267,42 @@ class CameraViewModel(private val app: App) : ViewModel() {
 
     // ---------- 拍照 ----------
     fun onShutter() {
-        if (timerJob?.isActive == true) {            // 倒數中再按一次 = 取消
-            timerJob?.cancel(); _ui.update { it.copy(countdown = 0) }; return
+        // 只有「倒數中」再按一次才是取消；拍攝中的照片不會被取消
+        if (countdownJob?.isActive == true) {
+            countdownJob?.cancel()
+            _ui.update { it.copy(countdown = 0) }
+            return
         }
         val t = settingsRepo.value.timerSec
-        timerJob = viewModelScope.launch {
-            if (t > 0) {
-                for (i in t downTo 1) {
-                    _ui.update { it.copy(countdown = i) }
-                    c.sound.playTick(settingsRepo.value.shutterVolume)
-                    delay(1000)
-                }
-                _ui.update { it.copy(countdown = 0) }
+        if (t <= 0) { requestCapture(); return }
+        countdownJob = viewModelScope.launch {
+            for (i in t downTo 1) {
+                _ui.update { it.copy(countdown = i) }
+                c.sound.playTick(settingsRepo.value.shutterVolume)
+                delay(1000)
             }
-            captureOnce()
+            _ui.update { it.copy(countdown = 0) }
+            requestCapture()
         }
+    }
+
+    /** 拍照請求獨立成自己的協程：不會被倒數／連拍的取消牽連；多個請求依序排隊。 */
+    private fun requestCapture() {
+        viewModelScope.launch { captureMutex.withLock { captureOnce() } }
     }
 
     fun startBurst() {
         if (burstJob?.isActive == true) return
         burstJob = viewModelScope.launch {
             var n = 0
-            while (isActive && n < MAX_BURST) { captureOnce(); n++ }
+            while (isActive && n < MAX_BURST) {
+                // 存檔處理跟不上時稍等，避免暫存檔與記憶體堆積
+                while (isActive && _ui.value.pendingSaves >= MAX_PENDING_SAVES) delay(40)
+                if (!isActive) break
+                // 已經開始的這一張要拍完，不因放開手指而中斷
+                withContext(NonCancellable) { captureMutex.withLock { captureOnce() } }
+                n++
+            }
         }
     }
 
@@ -257,13 +312,27 @@ class CameraViewModel(private val app: App) : ViewModel() {
         val s = settingsRepo.value
         c.sound.playShutter(s.shutterSound, s.shutterVolume)
         try {
-            val tmp = camera.capture()
+            val tmp = withTimeout(CAPTURE_TIMEOUT_MS) { camera.capture() }
+            consecutiveFailures = 0
             _ui.update { it.copy(pendingSaves = it.pendingSaves + 1) }
             saveQueue.trySend(tmp to s)
+        } catch (e: TimeoutCancellationException) {
+            Log.e(TAG, "capture timeout", e)
+            postMessage("拍攝逾時，已重新啟動相機")
+            recoverCamera()
+        } catch (e: CancellationException) {
+            throw e                                   // 取消不是失敗，不要顯示「拍攝失敗」
         } catch (e: Exception) {
             Log.e(TAG, "capture failed", e)
-            postMessage("拍攝失敗")
+            val code = (e as? ImageCaptureException)?.imageCaptureError
+            postMessage("拍攝失敗" + (code?.let { "（代碼 $it）" } ?: ""))
+            if (++consecutiveFailures >= 2) { consecutiveFailures = 0; recoverCamera() }
         }
+    }
+
+    /** 相機卡住時的自救：通知 UI 重新綁定相機（等同重新開啟相機）。 */
+    private fun recoverCamera() {
+        _ui.update { it.copy(rebindTick = it.rebindTick + 1) }
     }
 
     // ---------- 音量鍵 ----------
@@ -298,11 +367,12 @@ class CameraViewModel(private val app: App) : ViewModel() {
                 c.saver.save(tmp.readBytes(), "${name}_orig.jpg", s.saveTreeUri)
             }
             // 套用「拍攝當下」的濾鏡設定（存檔排隊期間改設定也不會影響這張）
-            val perShot: List<PhotoProcessor> = when {
-                s.filterId == null || s.filterStrength <= 0f -> emptyList()
-                LutRepository.isLut(s.filterId) ->
-                    c.luts.load(s.filterId)?.let { listOf(LutProcessor(it, s.filterStrength)) } ?: emptyList()
-                else -> listOf(FilterProcessor(s.filterId, s.filterStrength))
+            val perShot: List<PhotoProcessor> = buildList {
+                if (s.useFrontCamera && s.frontMirror) add(MirrorProcessor())
+                if (s.lutId != null && s.lutStrength > 0f) {
+                    c.luts.load(s.lutId)?.let { add(LutProcessor(it, s.lutStrength)) }
+                }
+                if (s.filterId != null && s.filterStrength > 0f) add(FilterProcessor(s.filterId, s.filterStrength))
             }
             val bytes = c.pipeline.process(
                 tmp,
@@ -351,6 +421,8 @@ class CameraViewModel(private val app: App) : ViewModel() {
     companion object {
         private const val TAG = "LiteCam"
         private const val MAX_BURST = 30
+        private const val MAX_PENDING_SAVES = 4
+        private const val CAPTURE_TIMEOUT_MS = 10_000L
 
         val Factory = viewModelFactory {
             initializer { CameraViewModel(this[APPLICATION_KEY] as App) }

@@ -91,6 +91,11 @@ fun SettingsScreen(vm: CameraViewModel, onBack: () -> Unit) {
                     vm.update { it.copy(grid = v) }
                 }
                 SwitchRow("水平儀", null, s.levelEnabled) { v -> vm.update { it.copy(levelEnabled = v) } }
+                SwitchRow(
+                    "前鏡頭：儲存與預覽相同（鏡像）",
+                    "開啟＝照片和預覽畫面一樣（左右鏡像）；關閉＝儲存實際方向（與預覽左右相反）",
+                    s.frontMirror
+                ) { v -> vm.update { it.copy(frontMirror = v) } }
                 ChoiceRow("音量鍵", s.volumeKey, VolumeKeyAction.values().map { it to it.label }) { v ->
                     vm.update { it.copy(volumeKey = v) }
                 }

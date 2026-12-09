@@ -37,8 +37,13 @@ data class CameraSettings(
     // 介面
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val leftHanded: Boolean = false,
+    /** 前鏡頭：true = 儲存結果與預覽相同（左右鏡像）；false = 儲存實際方向。 */
+    val frontMirror: Boolean = false,
     // ---- P2 預留欄位 ----
     val filterId: String? = null,
     val filterStrength: Float = 0.6f,
+    /** LUT 與內建濾鏡各自獨立，可同時使用（先 LUT、後濾鏡）。 */
+    val lutId: String? = null,
+    val lutStrength: Float = 1f,
     val sceneMode: SceneMode = SceneMode.AUTO,
 )

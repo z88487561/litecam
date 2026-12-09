@@ -23,7 +23,7 @@ object LensManager {
 
     private data class Raw(val id: String, val equiv: Float, val standalone: Boolean, val physical: Boolean)
 
-    fun listBackLenses(context: Context, infos: List<CameraInfo>): List<LensOption> {
+    fun listBackLenses(context: Context, infos: List<CameraInfo> = emptyList()): List<LensOption> {
         val standaloneIds = infos.mapNotNull {
             runCatching { Camera2CameraInfo.from(it).cameraId }.getOrNull()
         }.toSet()

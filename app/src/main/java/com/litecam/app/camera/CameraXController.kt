@@ -55,6 +55,18 @@ class CameraXController(
     private val _info = MutableStateFlow(CameraInfoState())
     override val info: StateFlow<CameraInfoState> = _info.asStateFlow()
 
+    // 鏡頭倍率清單（0.6×/1×/3×/5×）：上次的結果存在 SharedPreferences，啟動時直接用，
+    // 不在啟動路徑上列舉相機（Samsung 上列舉很慢）。
+    private val lensPrefs = app.getSharedPreferences("litecam_lens", Context.MODE_PRIVATE)
+
+    init {
+        val cached = lensPrefs.getString("hints", null)
+            ?.split(",")?.mapNotNull { it.toFloatOrNull() }.orEmpty()
+        if (cached.size >= 2) {
+            _info.value = CameraInfoState(lenses = cached.map { LensOption("", it, LensManager.formatZoom(it)) })
+        }
+    }
+
     private val orientationListener = object : OrientationEventListener(app) {
         override fun onOrientationChanged(orientation: Int) {
             if (orientation == ORIENTATION_UNKNOWN) return
@@ -133,66 +145,44 @@ class CameraXController(
         val p = provider()
         previewRef = WeakReference(previewView)
 
-        val backLenses = LensManager.listBackLenses(app, p.availableCameraInfos)
-        val canPickLens = !config.front && !config.autoLensSwitch && backLenses.size >= 2
-        val lens: LensOption? = if (canPickLens) {
-            val wanted = config.lensId ?: LensManager.mainLensId(backLenses)
-            backLenses.firstOrNull { it.id == wanted } ?: backLenses.firstOrNull()
-        } else null
-
-        // 依序嘗試：鎖定鏡頭的各種 selector，最後退回預設後鏡頭
-        val selectors: List<CameraSelector> = when {
-            config.front -> listOf(CameraSelector.DEFAULT_FRONT_CAMERA)
-            lens != null -> LensManager.selectorsFor(lens) + CameraSelector.DEFAULT_BACK_CAMERA
-            else -> listOf(CameraSelector.DEFAULT_BACK_CAMERA)
-        }
+        // 鎖定鏡頭已停用：一律使用預設前／後鏡頭（邏輯鏡頭，由系統依縮放倍率自動切換）
+        val selector = if (config.front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+        val uc = buildUseCases(previewView, config)
 
         clearZoomObserver()
-        var cam: Camera? = null
-        var capture: ImageCapture? = null
-        var usedIndex = -1
-        for ((i, sel) in selectors.withIndex()) {
-            val uc = buildUseCases(previewView, config)
-            try {
-                p.unbindAll()
-                cam = p.bindToLifecycle(owner, sel, uc.group)
-                capture = uc.capture
-                usedIndex = i
-                break
-            } catch (e: Exception) {
-                Log.w("LiteCam", "bind with selector #$i failed", e)
-            }
-        }
-        val boundCam = cam ?: error("無法綁定相機")
-        val lockFailed = lens != null && usedIndex == selectors.lastIndex
-
-        this.camera = boundCam
-        imageCapture = capture
+        p.unbindAll()
+        val cam = p.bindToLifecycle(owner, selector, uc.group)
+        camera = cam
+        imageCapture = uc.capture
         orientationListener.enable()
 
-        boundCam.cameraControl.enableTorch(config.flash == FlashSetting.TORCH)
+        cam.cameraControl.enableTorch(config.flash == FlashSetting.TORCH)
 
-        val ev = boundCam.cameraInfo.exposureState
+        val ev = cam.cameraInfo.exposureState
         _info.update {
             it.copy(
                 evIndex = 0,
                 evMin = if (ev.isExposureCompensationSupported) ev.exposureCompensationRange.lower else 0,
                 evMax = if (ev.isExposureCompensationSupported) ev.exposureCompensationRange.upper else 0,
                 evStep = ev.exposureCompensationStep.toFloat(),
-                hasFlash = boundCam.cameraInfo.hasFlashUnit(),
-                lenses = backLenses,
-                boundLensId = if (lens != null && !lockFailed) lens.id else null,
-                lockFailed = lockFailed,
+                hasFlash = cam.cameraInfo.hasFlashUnit(),
             )
         }
 
-        val live = boundCam.cameraInfo.zoomState
+        val live = cam.cameraInfo.zoomState
         val obs = Observer<ZoomState> { z ->
             _info.update { it.copy(zoomRatio = z.zoomRatio, minZoom = z.minZoomRatio, maxZoom = z.maxZoomRatio) }
         }
         zoomLive = live
         zoomObserver = obs
         live.observe(owner, obs)
+    }
+
+    override fun refreshLenses() {
+        val lenses = runCatching { LensManager.listBackLenses(app) }.getOrDefault(emptyList())
+        if (lenses.size < 2) return
+        lensPrefs.edit().putString("hints", lenses.joinToString(",") { it.zoomHint.toString() }).apply()
+        _info.update { it.copy(lenses = lenses) }
     }
 
     private fun clearZoomObserver() {
@@ -251,12 +241,12 @@ class CameraXController(
         return suspendCancellableCoroutine { cont ->
             ic.takePicture(options, mainExecutor, object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(output: ImageCapture.OutputFileResults) {
-                    cont.resume(file)
+                    if (cont.isActive) cont.resume(file) else file.delete()   // 已逾時／取消：不要留下暫存檔
                 }
 
                 override fun onError(exception: ImageCaptureException) {
                     file.delete()
-                    cont.resumeWithException(exception)
+                    if (cont.isActive) cont.resumeWithException(exception)
                 }
             })
         }

@@ -10,6 +10,9 @@ interface CameraController {
     val info: StateFlow<CameraInfoState>
 
     fun prewarm()
+
+    /** 在背景重新讀取鏡頭資訊（結果會快取，下次啟動直接使用）。可在任何執行緒呼叫。 */
+    fun refreshLenses()
     suspend fun bind(owner: LifecycleOwner, previewView: PreviewView, config: CameraConfig)
     fun unbind()
     fun setFlash(mode: FlashSetting)

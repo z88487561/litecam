@@ -58,6 +58,9 @@ class SettingsRepository(context: Context) {
             leftHanded = sp.getBoolean("leftHanded", d.leftHanded),
             filterId = sp.getString("filterId", null),
             filterStrength = sp.getFloat("filterStrength", d.filterStrength),
+            lutId = sp.getString("lutId", null),
+            lutStrength = sp.getFloat("lutStrength", d.lutStrength),
+            frontMirror = sp.getBoolean("frontMirror", d.frontMirror),
             sceneMode = enumOf("sceneMode", d.sceneMode),
         )
     }
@@ -84,6 +87,9 @@ class SettingsRepository(context: Context) {
             .putBoolean("leftHanded", s.leftHanded)
             .putString("filterId", s.filterId)
             .putFloat("filterStrength", s.filterStrength)
+            .putString("lutId", s.lutId)
+            .putFloat("lutStrength", s.lutStrength)
+            .putBoolean("frontMirror", s.frontMirror)
             .putString("sceneMode", s.sceneMode.name)
             .apply()
     }

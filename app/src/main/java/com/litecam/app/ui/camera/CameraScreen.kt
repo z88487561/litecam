@@ -15,6 +15,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,9 +30,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -83,33 +87,35 @@ fun CameraScreen(
     val ui by vm.ui.collectAsStateWithLifecycle()
     val level by vm.level.collectAsStateWithLifecycle()
 
-    // 開啟濾鏡時改用 TextureView（COMPATIBLE），才能對預覽即時套色；沒濾鏡時維持較快的 SurfaceView。
-    val useLut = LutRepository.isLut(s.filterId)
-    // LUT 走 GPU 管線（不需要 TextureView）；ColorMatrix 濾鏡才需要 TextureView
-    val needsTexture = s.filterId != null && !useLut
-    val previewView = remember(needsTexture) {
+    // 預覽一律用 TextureView（COMPATIBLE）：開關濾鏡只是改色彩參數，
+    // 不必重建預覽、也不必重新綁定相機，所以切換時不會閃一下。
+    val previewView = remember {
         PreviewView(context).apply {
             scaleType = PreviewView.ScaleType.FILL_CENTER
-            implementationMode = if (needsTexture) PreviewView.ImplementationMode.COMPATIBLE
-            else PreviewView.ImplementationMode.PERFORMANCE
+            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
         }
     }
+    // GPU（LUT）管線：用過一次後保持掛著，之後在 LUT／無 LUT 間切換不必重新綁定
+    val useLutKey = s.lutId != null || ui.lutEffectAttached
 
-    // 預覽即時濾鏡（與成品照片使用同一組 ColorMatrix）
+    // 內建濾鏡（ColorMatrix）：用過一次後圖層保持掛著，只換顏色參數
+    var layerReady by remember { mutableStateOf(false) }
     LaunchedEffect(previewView, s.filterId, s.filterStrength) {
         val cm = s.filterId?.let { Filters.colorMatrix(it, s.filterStrength) }
         if (cm != null) {
+            layerReady = true
             previewView.setLayerType(View.LAYER_TYPE_HARDWARE, Paint().apply { colorFilter = ColorMatrixColorFilter(cm) })
+        } else if (layerReady) {
+            previewView.setLayerType(View.LAYER_TYPE_HARDWARE, Paint())
         } else {
             previewView.setLayerType(View.LAYER_TYPE_NONE, null)
         }
     }
     var showFilters by remember { mutableStateOf(false) }
+    var showLut by remember { mutableStateOf(false) }
+    var showLutManager by remember { mutableStateOf(false) }
     val lutPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.importLut(uri)
-    }
-    LaunchedEffect(info.lockFailed) {
-        if (info.lockFailed) vm.showMessage("此裝置不允許鎖定該鏡頭，已改回自動鏡頭")
     }
 
     // 第一幀出現 → 通知 ViewModel（收起 splash、背景暖機）
@@ -133,8 +139,8 @@ fun CameraScreen(
 
         // 這些設定改變就重新綁定（閃光燈不需要，直接即時套用）
         LaunchedEffect(
-            s.useFrontCamera, s.aspect, s.autoLensSwitch, s.selectedLensId,
-            s.maxLongEdge, s.alsoSaveOriginal, fullRatio, previewView, useLut
+            s.useFrontCamera, s.aspect,
+            s.maxLongEdge, s.alsoSaveOriginal, fullRatio, previewView, useLutKey, ui.rebindTick
         ) { vm.bind(activity, previewView, fullRatio) }
 
         // ---------- 預覽區 ----------
@@ -200,6 +206,15 @@ fun CameraScreen(
             )
         }
 
+        if (showLutManager) {
+            LutManagerDialog(
+                luts = ui.lutNames,
+                onRename = { id, name -> vm.renameLut(id, name) },
+                onDelete = { vm.deleteLut(it) },
+                onDismiss = { showLutManager = false },
+            )
+        }
+
         // ---------- 底部控制區（單手可及）----------
         val gradient = if (s.aspect == AspectMode.FULL)
             Modifier.background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xAA000000))))
@@ -236,9 +251,17 @@ fun CameraScreen(
                     onScene = { vm.setScene(it) },
                     onFilter = { vm.setFilter(it) },
                     onStrength = { vm.setFilterStrength(it) },
+                )
+            }
+            // LUT 面板（獨立於濾鏡，可同時使用）
+            if (showLut) {
+                LutPanel(
+                    s = s,
                     luts = ui.lutNames,
-                    onImportLut = { lutPicker.launch(arrayOf("*/*")) },
-                    onDeleteLut = { vm.deleteLut(it) },
+                    onSelect = { vm.setLut(it) },
+                    onStrength = { vm.setLutStrength(it) },
+                    onImport = { lutPicker.launch(arrayOf("*/*")) },
+                    onManage = { showLutManager = true },
                 )
             }
 
@@ -246,7 +269,10 @@ fun CameraScreen(
             ZoomRow(vm = vm, front = s.useFrontCamera)
 
             // 快速設定列
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 if (info.hasFlash && !s.useFrontCamera) Chip(s.flash.label, s.flash != com.litecam.app.camera.FlashSetting.OFF) { vm.cycleFlash() }
                 Chip(if (s.timerSec == 0) "⏱關" else "⏱${s.timerSec}秒", s.timerSec > 0) { vm.cycleTimer() }
                 Chip(s.aspect.label) { vm.cycleAspect() }
@@ -254,7 +280,11 @@ fun CameraScreen(
                 Chip(
                     if (s.filterId == null) "🎨濾鏡" else "🎨${Filters.label(s.filterId)}",
                     s.filterId != null || showFilters
-                ) { showFilters = !showFilters }
+                ) { showFilters = !showFilters; if (showFilters) showLut = false }
+                Chip(
+                    if (s.lutId == null) "🎞LUT" else "🎞${Filters.label(s.lutId)}",
+                    s.lutId != null || showLut
+                ) { showLut = !showLut; if (showLut) showFilters = false }
             }
 
             // 主要操作列：縮圖／快門／翻轉（左手模式會左右鏡射）
@@ -363,18 +393,16 @@ private fun FilterPanel(
     onScene: (SceneMode) -> Unit,
     onFilter: (String?) -> Unit,
     onStrength: (Float) -> Unit,
-    luts: List<String>,
-    onImportLut: () -> Unit,
-    onDeleteLut: (String) -> Unit,
 ) {
-    var confirmDelete by remember { mutableStateOf<String?>(null) }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         // 場景（預設濾鏡組合）
         Row(
             Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            SceneMode.values().forEach { m -> Chip(ScenePresets.label(m), s.sceneMode == m && (m == SceneMode.AUTO || s.filterId != null)) { onScene(m) } }
+            SceneMode.values().forEach { m ->
+                Chip(ScenePresets.label(m), s.sceneMode == m && (m == SceneMode.AUTO || s.filterId != null)) { onScene(m) }
+            }
         }
         // 濾鏡
         Row(
@@ -384,45 +412,102 @@ private fun FilterPanel(
             Chip("原色", s.filterId == null) { onFilter(null) }
             Filters.all.filter { !it.isScene }.forEach { f -> Chip(f.label, s.filterId == f.id) { onFilter(f.id) } }
         }
-        // LUT（匯入 .cube；長按可刪除）
+        if (s.filterId != null) StrengthRow(s.filterStrength, onStrength)
+    }
+}
+
+@Composable
+private fun LutPanel(
+    s: CameraSettings,
+    luts: List<String>,
+    onSelect: (String?) -> Unit,
+    onStrength: (Float) -> Unit,
+    onImport: () -> Unit,
+    onManage: () -> Unit,
+) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
             Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Chip("＋匯入LUT") { onImportLut() }
+            Chip("無", s.lutId == null) { onSelect(null) }
             luts.forEach { name ->
                 val id = LutRepository.PREFIX + name
-                Chip(name, s.filterId == id, onLongClick = { confirmDelete = id }) { onFilter(id) }
+                Chip(name, s.lutId == id) { onSelect(id) }
             }
+            Chip("＋匯入") { onImport() }
+            if (luts.isNotEmpty()) Chip("⚙管理") { onManage() }
         }
-        confirmDelete?.let { id ->
-            androidx.compose.material3.AlertDialog(
-                onDismissRequest = { confirmDelete = null },
-                title = { Text("刪除 LUT") },
-                text = { Text("要刪除「${Filters.label(id)}」嗎？") },
-                confirmButton = {
-                    androidx.compose.material3.TextButton(onClick = { onDeleteLut(id); confirmDelete = null }) { Text("刪除") }
-                },
-                dismissButton = {
-                    androidx.compose.material3.TextButton(onClick = { confirmDelete = null }) { Text("取消") }
-                },
-            )
-        }
-        // 強度
-        if (s.filterId != null) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 28.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("強度", color = Accent, fontSize = 12.sp)
-                Slider(
-                    value = s.filterStrength,
-                    onValueChange = onStrength,
-                    colors = SliderDefaults.colors(thumbColor = Accent, activeTrackColor = Accent),
-                    modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
-                )
-                Text("${(s.filterStrength * 100).roundToInt()}%", color = Color.White, fontSize = 12.sp)
+        if (s.lutId != null) StrengthRow(s.lutStrength, onStrength)
+    }
+}
+
+@Composable
+private fun StrengthRow(value: Float, onChange: (Float) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 28.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("強度", color = Accent, fontSize = 12.sp)
+        Slider(
+            value = value,
+            onValueChange = onChange,
+            colors = SliderDefaults.colors(thumbColor = Accent, activeTrackColor = Accent),
+            modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+        )
+        Text("${(value * 100).roundToInt()}%", color = Color.White, fontSize = 12.sp)
+    }
+}
+
+@Composable
+private fun LutManagerDialog(
+    luts: List<String>,
+    onRename: (String, String) -> Unit,
+    onDelete: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var renaming by remember { mutableStateOf<String?>(null) }
+    var deleting by remember { mutableStateOf<String?>(null) }
+    var newName by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("管理 LUT") },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("完成") } },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                if (luts.isEmpty()) Text("尚未匯入任何 LUT")
+                luts.forEach { name ->
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(name, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { renaming = name; newName = name }) { Text("改名") }
+                        TextButton(onClick = { deleting = name }) { Text("刪除") }
+                    }
+                }
             }
-        }
+        },
+    )
+
+    renaming?.let { old ->
+        AlertDialog(
+            onDismissRequest = { renaming = null },
+            title = { Text("重新命名") },
+            text = { OutlinedTextField(value = newName, onValueChange = { newName = it }, singleLine = true) },
+            confirmButton = {
+                TextButton(onClick = { onRename(LutRepository.PREFIX + old, newName); renaming = null }) { Text("確定") }
+            },
+            dismissButton = { TextButton(onClick = { renaming = null }) { Text("取消") } },
+        )
+    }
+    deleting?.let { name ->
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            title = { Text("刪除 LUT") },
+            text = { Text("要刪除「$name」嗎？") },
+            confirmButton = {
+                TextButton(onClick = { onDelete(LutRepository.PREFIX + name); deleting = null }) { Text("刪除") }
+            },
+            dismissButton = { TextButton(onClick = { deleting = null }) { Text("取消") } },
+        )
     }
 }

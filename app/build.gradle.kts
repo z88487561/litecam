@@ -13,11 +13,26 @@ android {
         minSdk = 29          // 29+: MediaStore 免儲存權限寫入、不必處理舊版 WRITE_EXTERNAL_STORAGE
         targetSdk = 35
         versionCode = 1
-        versionName = "0.3.0"
+        versionName = "0.4.0"
+    }
+
+    // 正式簽名：只有在環境變數存在時才啟用（GitHub Actions 由 Secrets 帶入）。
+    // 沒有設定時，release 仍可建置，但會是未簽名的 APK。
+    val keystorePath = System.getenv("KEYSTORE_PATH")
+    signingConfigs {
+        if (keystorePath != null && File(keystorePath).exists()) {
+            create("release") {
+                storeFile = File(keystorePath)
+                storePassword = System.getenv("KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("KEY_ALIAS")
+                keyPassword = System.getenv("KEY_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
         release {
+            signingConfigs.findByName("release")?.let { signingConfig = it }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
