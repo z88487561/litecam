@@ -4,6 +4,11 @@ on:
   push:
     branches: [ main, master ]
   workflow_dispatch:
+    inputs:
+      aab:
+        description: "同時產生 AAB（上架 Google Play 時才需要）"
+        type: boolean
+        default: false
 
 jobs:
   build:
@@ -21,7 +26,7 @@ jobs:
         with:
           gradle-version: 8.9
 
-      # 先檢查簽名用的 Secrets，結果會顯示在執行頁面的 Annotations（不用登入也看得到）
+      # 檢查簽名用的 Secrets；結果顯示在執行頁面的 Annotations
       - name: Check signing secrets
         id: sign
         env:
@@ -37,18 +42,12 @@ jobs:
           [ -z "$KP" ]  && missing="$missing KEY_PASSWORD"
           if [ -z "$missing" ]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
-            echo "::notice title=Release signing::偵測到 4 個 Secrets，會建置簽名的 release APK 與 AAB"
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "::warning title=Release signing::缺少 Repository secrets:$missing（只會建置 debug）。請確認是放在 Settings > Secrets and variables > Actions > Secrets > Repository secrets，名稱完全一致"
+            echo "::warning title=Release signing::缺少 Repository secrets:$missing，改為建置 debug 版"
           fi
 
-      - name: Build debug APK
-        run: |
-          set -o pipefail
-          gradle assembleDebug --stacktrace --console=plain 2>&1 | tee build.log
-
-      - name: Build signed release (APK + AAB)
+      - name: Build signed release APK
         if: steps.sign.outputs.enabled == 'true'
         env:
           KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -56,13 +55,21 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          set -o pipefail
           echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/litecam.jks"
           export KEYSTORE_PATH="$RUNNER_TEMP/litecam.jks"
-          gradle assembleRelease bundleRelease --stacktrace --console=plain 2>&1 | tee -a build.log
-          echo "::notice title=Release signing::release 建置完成"
+          tasks="assembleRelease"
+          if [ "${{ inputs.aab }}" = "true" ]; then tasks="$tasks bundleRelease"; fi
+          set -o pipefail
+          gradle $tasks --stacktrace --console=plain 2>&1 | tee build.log
 
-      # 失敗時把關鍵錯誤做成「註解」
+      # 沒有簽名 Secrets 時的備援：只產生 debug 版
+      - name: Build debug APK (fallback)
+        if: steps.sign.outputs.enabled != 'true'
+        run: |
+          set -o pipefail
+          gradle assembleDebug --stacktrace --console=plain 2>&1 | tee build.log
+
+      # 失敗時把關鍵錯誤做成「註解」（不用登入也看得到）
       - name: Show errors
         if: failure()
         run: |
@@ -70,20 +77,22 @@ jobs:
           echo "::error title=Build errors::$msg"
 
       - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: build-log
-          path: build.log
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: LiteCam-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
-
-      - uses: actions/upload-artifact@v4
         if: steps.sign.outputs.enabled == 'true'
         with:
           name: LiteCam-release
-          path: |
-            app/build/outputs/apk/release/*.apk
-            app/build/outputs/bundle/release/*.aab
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        if: steps.sign.outputs.enabled == 'true' && inputs.aab == true
+        with:
+          name: LiteCam-release-aab
+          path: app/build/outputs/bundle/release/*.aab
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        if: steps.sign.outputs.enabled != 'true'
+        with:
+          name: LiteCam-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
