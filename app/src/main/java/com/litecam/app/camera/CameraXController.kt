@@ -93,18 +93,15 @@ class CameraXController(
     private class UseCases(val preview: Preview, val capture: ImageCapture, val group: UseCaseGroup)
 
     private fun buildUseCases(previewView: PreviewView, config: CameraConfig): UseCases {
-        // 取像比例：4:3 或 16:9；1:1、全螢幕由 ViewPort 裁切
-        val ratioStrategy = if (config.aspect.use169)
-            AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY
-        else
-            AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
+        // 相機固定以 4:3 綁定；預覽容器和輸出照片各自裁切比例，避免切比例時重啟串流。
+        val ratioStrategy = AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
 
         val captureSelector = ResolutionSelector.Builder()
             .setAspectRatioStrategy(ratioStrategy)
             .apply {
                 if (config.targetLongEdge > 0) {
                     val l = config.targetLongEdge
-                    val s = if (config.aspect.use169) l * 9 / 16 else l * 3 / 4
+                    val s = l * 3 / 4
                     setResolutionStrategy(
                         ResolutionStrategy(
                             Size(l, s),
@@ -127,9 +124,7 @@ class CameraXController(
             .setJpegQuality(92)
             .build()
 
-        val ratio = if (config.aspect == AspectMode.FULL) config.fullRatio
-        else Rational(config.aspect.num, config.aspect.den)
-        val viewPort = ViewPort.Builder(ratio, Surface.ROTATION_0)
+        val viewPort = ViewPort.Builder(Rational(3, 4), Surface.ROTATION_0)
             .setScaleType(ViewPort.FILL_CENTER)
             .build()
 

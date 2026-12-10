@@ -75,6 +75,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -191,20 +192,21 @@ fun CameraScreen(
             Rational(constraints.maxWidth.coerceAtLeast(1), constraints.maxHeight.coerceAtLeast(1))
         }
 
-        // 這些設定改變就重新綁定（閃光燈不需要，直接即時套用）
+        LaunchedEffect(fullRatio) { vm.setFullAspectRatio(fullRatio) }
+
+        // 比例改變只裁切預覽與成品，不重新綁定相機。
         LaunchedEffect(
-            s.useFrontCamera, s.aspect,
-            s.maxLongEdge, s.alsoSaveOriginal, fullRatio, previewView, useLutKey, ui.rebindTick
+            s.useFrontCamera, s.maxLongEdge, s.alsoSaveOriginal, previewView, useLutKey, ui.rebindTick
         ) { vm.bind(activity, previewView, fullRatio) }
 
         val full = s.aspect == AspectMode.FULL
 
-        // ---------- 預覽（圓角取景框，仿 Google 相機）----------
+        // ---------- 預覽 ----------
         val previewModifier = if (full) Modifier.fillMaxSize()
         else Modifier.statusBarsPadding().padding(top = 56.dp, start = 8.dp, end = 8.dp).fillMaxWidth()
             .aspectRatio(s.aspect.num.toFloat() / s.aspect.den)
 
-        Box(previewModifier.clip(RoundedCornerShape(if (full) 0.dp else 24.dp)).background(Color.Black)) {
+        Box(previewModifier.clip(RectangleShape).background(Color.Black)) {
             key(previewView) { AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize()) }
 
             GridOverlay(s.grid, Modifier.fillMaxSize())
@@ -440,7 +442,7 @@ private fun QuickPanel(
             else Spacer(m)
             QuickTile(
                 if (s.timerSec == 0) Icons.Rounded.TimerOff else Icons.Rounded.Timer,
-                if (s.timerSec == 0) "計時" else "${s.timerSec} 秒", s.timerSec > 0, m
+                if (s.timerSec == 0) "倒數關" else "${s.timerSec} 秒倒數", s.timerSec > 0, m
             ) { vm.cycleTimer() }
             QuickTile(Icons.Rounded.AspectRatio, s.aspect.label, false, m) { vm.cycleAspect() }
             QuickTile(Icons.Rounded.BurstMode, "連拍", s.burst, m) { vm.toggleBurst() }
@@ -579,17 +581,31 @@ private fun ShutterButton(
     val haptic = LocalHapticFeedback.current
     Canvas(
         Modifier.size(84.dp).pointerInput(burst, mode) {
-            detectTapGestures(onPress = {
-                pressed = true
-                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                if (burst) {
-                    onBurstStart(); tryAwaitRelease(); onBurstStop()
-                } else {
-                    val released = tryAwaitRelease()
-                    if (released) onTap()
+            detectTapGestures(
+                onTap = {
+                    if (!burst) {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onTap()
+                    }
+                },
+                onPress = {
+                    try {
+                        pressed = true
+                        if (burst) {
+                            onBurstStart()
+                            try {
+                                tryAwaitRelease()
+                            } finally {
+                                onBurstStop()
+                            }
+                        } else {
+                            tryAwaitRelease()
+                        }
+                    } finally {
+                        pressed = false
+                    }
                 }
-                pressed = false
-            })
+            )
         }
     ) {
         val r = size.minDimension / 2

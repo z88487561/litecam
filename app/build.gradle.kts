@@ -50,6 +50,13 @@ android {
     }
 }
 
+android.applicationVariants.all {
+    val apkName = "LiteCam-${versionName}.apk"
+    outputs.all {
+        (this as com.android.build.gradle.internal.api.BaseVariantOutputImpl).outputFileName = apkName
+    }
+}
+
 val cameraxVersion = "1.4.1"
 
 dependencies {

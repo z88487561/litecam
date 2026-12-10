@@ -8,6 +8,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 object SizeReducer {
     private const val MAX_QUALITY = 92
@@ -57,7 +58,7 @@ object SizeReducer {
     }
 
     /**
-     * 編碼成 JPEG。targetBytes>0 時：先二分搜尋品質（取 ≤ 目標的最高品質），
+     * 編碼成 JPEG。targetBytes>0 時先估算品質，再搜尋符合上限的最高品質；
      * 品質壓到底仍超標才縮小解析度（×0.85）再試。
      */
     fun encode(source: Bitmap, targetBytes: Long): ByteArray {
@@ -65,9 +66,24 @@ object SizeReducer {
 
         var bmp = source
         while (true) {
-            var lo = MIN_QUALITY
-            var hi = MAX_QUALITY
+            val highestQuality = compress(bmp, MAX_QUALITY)
+            if (highestQuality.size <= targetBytes) return highestQuality
+
+            val estimate = (
+                MAX_QUALITY * sqrt(targetBytes.toDouble() / highestQuality.size)
+                ).roundToInt().coerceIn(MIN_QUALITY, MAX_QUALITY - 1)
+            val estimated = compress(bmp, estimate)
             var best: ByteArray? = null
+            var lo: Int
+            var hi: Int
+            if (estimated.size <= targetBytes) {
+                best = estimated
+                lo = estimate + 1
+                hi = MAX_QUALITY - 1
+            } else {
+                lo = MIN_QUALITY
+                hi = estimate - 1
+            }
             while (lo <= hi) {
                 val mid = (lo + hi) / 2
                 val out = compress(bmp, mid)

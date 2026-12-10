@@ -9,6 +9,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -42,6 +43,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SnapshotMutationPolicy
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -56,12 +58,15 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.runtime.withFrameNanos
 import com.litecam.app.gallery.GalleryItem
 import com.litecam.app.ui.camera.Accent
 import com.litecam.app.util.ImageLoader
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.LocalDate
@@ -185,6 +190,9 @@ private fun GalleryGrid(
     val state = rememberLazyGridState()
     var columns by remember { mutableStateOf(3) }
     var dragSelecting by remember { mutableStateOf(false) }
+    var dragPosition by remember { mutableStateOf<Offset?>(null) }
+    var dragAnchor by remember { mutableIntStateOf(-1) }
+    val edgeZonePx = with(LocalDensity.current) { 64.dp.toPx() }
 
     // 從檢視返回：捲動到剛看的那張
     LaunchedEffect(Unit) {
@@ -202,9 +210,47 @@ private fun GalleryGrid(
         if (key !in selected) selected.add(key)
     }
 
+    fun selectRange(fromRow: Int, toRow: Int) {
+        for (i in minOf(fromRow, toRow)..maxOf(fromRow, toRow)) {
+            (rows.getOrNull(i) as? GridRow.Photo)?.let { addPhoto(it.index) }
+        }
+    }
+
     fun toggleDay(h: GridRow.Header) {
         val keys = h.indices.map { list[it].uri.toString() }
         if (keys.all { it in selected }) selected.removeAll(keys.toSet()) else keys.forEach { if (it !in selected) selected.add(it) }
+    }
+
+    LaunchedEffect(dragSelecting, rows, edgeZonePx) {
+        if (!dragSelecting) return@LaunchedEffect
+        var previousFrame = 0L
+        while (isActive) {
+            val now = withFrameNanos { it }
+            val position = dragPosition
+            val layout = state.layoutInfo
+            val start = layout.viewportStartOffset.toFloat()
+            val end = layout.viewportEndOffset.toFloat()
+            if (position != null && end > start) {
+                val zone = minOf(edgeZonePx, (end - start) / 3f).coerceAtLeast(1f)
+                val topIntensity = ((start + zone - position.y) / zone).coerceIn(0f, 1f)
+                val bottomIntensity = ((position.y - (end - zone)) / zone).coerceIn(0f, 1f)
+                val direction = when {
+                    topIntensity > 0f -> -topIntensity
+                    bottomIntensity > 0f -> bottomIntensity
+                    else -> 0f
+                }
+                if (direction != 0f) {
+                    val elapsed = if (previousFrame == 0L) 16_000_000L
+                    else (now - previousFrame).coerceIn(0L, 50_000_000L)
+                    state.scrollBy(direction * 1200f * (elapsed / 1_000_000_000f))
+                    val target = position.copy(y = position.y.coerceIn(start + 1f, end - 1f))
+                    rowAt(target)?.let { row ->
+                        if (rows[row] is GridRow.Photo) selectRange(dragAnchor, row)
+                    }
+                }
+            }
+            previousFrame = now
+        }
     }
 
     LazyVerticalGrid(
@@ -250,8 +296,6 @@ private fun GalleryGrid(
             }
             // 長按進入選取，不放手拖曳可連續選取
             .pointerInput(rows) {
-                var anchor = -1
-                var last = -1
                 detectDragGesturesAfterLongPress(
                     onDragStart = { off ->
                         val r = rowAt(off)
@@ -259,20 +303,19 @@ private fun GalleryGrid(
                         if (r != null && row is GridRow.Photo) {
                             setSelecting(true)
                             dragSelecting = true
-                            anchor = r; last = r
+                            dragAnchor = r
+                            dragPosition = off
                             addPhoto(row.index)
                         }
                     },
                     onDrag = { change, _ ->
                         change.consume()
+                        dragPosition = change.position
                         val r = rowAt(change.position)
-                        if (r != null && r != last && anchor >= 0 && rows[r] is GridRow.Photo) {
-                            last = r
-                            for (i in minOf(anchor, r)..maxOf(anchor, r)) (rows[i] as? GridRow.Photo)?.let { addPhoto(it.index) }
-                        }
+                        if (r != null && dragAnchor >= 0 && rows[r] is GridRow.Photo) selectRange(dragAnchor, r)
                     },
-                    onDragEnd = { dragSelecting = false; anchor = -1 },
-                    onDragCancel = { dragSelecting = false; anchor = -1 },
+                    onDragEnd = { dragPosition = null; dragSelecting = false; dragAnchor = -1 },
+                    onDragCancel = { dragPosition = null; dragSelecting = false; dragAnchor = -1 },
                 )
             },
     ) {

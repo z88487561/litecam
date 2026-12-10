@@ -19,6 +19,7 @@ import com.litecam.app.App
 import com.litecam.app.camera.AspectMode
 import com.litecam.app.camera.CameraConfig
 import com.litecam.app.camera.FlashSetting
+import com.litecam.app.capture.AspectCropProcessor
 import com.litecam.app.capture.FilterProcessor
 import com.litecam.app.capture.LutProcessor
 import com.litecam.app.capture.MirrorProcessor
@@ -103,7 +104,12 @@ class CameraViewModel(private val app: App) : ViewModel() {
     val level: StateFlow<LevelState> = c.level.flow()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(2000), LevelState())
 
-    private class SaveJob(val file: File, val settings: CameraSettings, val name: String?)
+    private class SaveJob(
+        val file: File,
+        val settings: CameraSettings,
+        val name: String?,
+        val aspectRatio: Float?,
+    )
     private val saveQueue = Channel<SaveJob>(Channel.UNLIMITED)
     private var tlJob: Job? = null
     @Volatile private var tlStopReason: String? = null
@@ -114,6 +120,7 @@ class CameraViewModel(private val app: App) : ViewModel() {
     private var burstJob: Job? = null
     private var exposureHideJob: Job? = null
     @Volatile private var inSettings = false
+    @Volatile private var fullAspectRatio = 9f / 16f
 
     init {
         // 匯入過的 LUT 清單
@@ -158,14 +165,15 @@ class CameraViewModel(private val app: App) : ViewModel() {
     }
 
     suspend fun bind(owner: LifecycleOwner, pv: PreviewView, fullRatio: Rational) {
+        setFullAspectRatio(fullRatio)
         val s = settingsRepo.value
         try {
             camera.bind(
                 owner, pv,
                 CameraConfig(
                     front = s.useFrontCamera,
-                    aspect = s.aspect,
-                    fullRatio = fullRatio,
+                    aspect = AspectMode.R4_3,
+                    fullRatio = Rational(3, 4),
                     // 鎖定鏡頭在 S25U 上無法可靠運作（實體鏡頭資料不正確），先一律使用自動切換
                     autoLensSwitch = true,
                     lensId = s.selectedLensId,
@@ -180,6 +188,11 @@ class CameraViewModel(private val app: App) : ViewModel() {
             Log.e(TAG, "bind failed", e)
             postMessage("相機啟動失敗")
         }
+    }
+
+    fun setFullAspectRatio(ratio: Rational) {
+        val value = ratio.numerator.toFloat() / ratio.denominator.toFloat()
+        if (value.isFinite() && value > 0f) fullAspectRatio = value
     }
 
     fun setInSettings(v: Boolean) { inSettings = v }
@@ -214,7 +227,9 @@ class CameraViewModel(private val app: App) : ViewModel() {
     fun cycleTimer() {
         val steps = listOf(0, 3, 5, 10)
         val cur = settingsRepo.value.timerSec
-        update { it.copy(timerSec = steps[(steps.indexOf(cur) + 1) % steps.size]) }
+        val next = steps[(steps.indexOf(cur).coerceAtLeast(0) + 1) % steps.size]
+        update { it.copy(timerSec = next) }
+        postMessage(if (next == 0) "倒數已關閉" else "已設定 $next 秒倒數")
     }
 
     fun cycleAspect() {
@@ -319,6 +334,13 @@ class CameraViewModel(private val app: App) : ViewModel() {
         }
     }
 
+    private fun captureAspectRatio(s: CameraSettings): Float? = when (s.aspect) {
+        AspectMode.R4_3 -> null
+        AspectMode.R16_9 -> 9f / 16f
+        AspectMode.R1_1 -> 1f
+        AspectMode.FULL -> fullAspectRatio
+    }
+
     /** 拍照請求獨立成自己的協程：不會被倒數／連拍的取消牽連；多個請求依序排隊。 */
     private fun requestCapture() {
         viewModelScope.launch { captureMutex.withLock { captureOnce() } }
@@ -350,7 +372,7 @@ class CameraViewModel(private val app: App) : ViewModel() {
             val tmp = withTimeout(CAPTURE_TIMEOUT_MS) { camera.capture() }
             consecutiveFailures = 0
             _ui.update { it.copy(pendingSaves = it.pendingSaves + 1) }
-            saveQueue.trySend(SaveJob(tmp, s, name))
+            saveQueue.trySend(SaveJob(tmp, s, name, captureAspectRatio(s)))
             return true
         } catch (e: TimeoutCancellationException) {
             Log.e(TAG, "capture timeout", e)
@@ -494,6 +516,7 @@ class CameraViewModel(private val app: App) : ViewModel() {
             }
             // 套用「拍攝當下」的濾鏡設定（存檔排隊期間改設定也不會影響這張）
             val perShot: List<PhotoProcessor> = buildList {
+                job.aspectRatio?.let { add(AspectCropProcessor(it)) }
                 if (s.useFrontCamera && s.frontMirror) add(MirrorProcessor())
                 if (s.lutId != null && s.lutStrength > 0f) {
                     c.luts.load(s.lutId)?.let { add(LutProcessor(it, s.lutStrength)) }

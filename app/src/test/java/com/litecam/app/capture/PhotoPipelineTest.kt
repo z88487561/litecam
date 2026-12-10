@@ -58,6 +58,16 @@ class PhotoPipelineTest {
             maxOf(bounds.outWidth, bounds.outHeight) <= 480)
     }
 
+    @Test
+    fun cropsPhotoToSelectedAspectRatio() {
+        val source = Bitmap.createBitmap(400, 300, Bitmap.Config.ARGB_8888)
+
+        val result = AspectCropProcessor(9f / 16f).process(source)
+
+        assertEquals(169, result.width)
+        assertEquals(300, result.height)
+    }
+
     private fun createJpeg(width: Int, height: Int): File {
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val pixels = IntArray(width * height)
