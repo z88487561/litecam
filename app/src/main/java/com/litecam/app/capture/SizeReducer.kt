@@ -61,7 +61,7 @@ object SizeReducer {
      * 編碼成 JPEG。targetBytes>0 時先估算品質，再搜尋符合上限的最高品質；
      * 品質壓到底仍超標才縮小解析度（×0.85）再試。
      */
-    fun encode(source: Bitmap, targetBytes: Long): ByteArray {
+    fun encode(source: Bitmap, targetBytes: Long, sharpen: Float = 0f): ByteArray {
         if (targetBytes <= 0) return compress(source, MAX_QUALITY)
 
         var bmp = source
@@ -93,9 +93,11 @@ object SizeReducer {
 
             val long = max(bmp.width, bmp.height)
             if (long <= MIN_LONG_EDGE) return compress(bmp, MIN_QUALITY)   // 已到下限，盡力而為
-            bmp = Bitmap.createScaledBitmap(
+            // 再縮小一次會讓細節更軟，縮完補一次同強度的銳化
+            val scaled = Bitmap.createScaledBitmap(
                 bmp, (bmp.width * 0.85f).roundToInt(), (bmp.height * 0.85f).roundToInt(), true
             )
+            bmp = Sharpen.apply(scaled, sharpen)
         }
     }
 

@@ -22,6 +22,8 @@ data class CameraSettings(
     val burst: Boolean = false,
     val grid: GridMode = GridMode.THIRDS,
     val levelEnabled: Boolean = true,
+    /** 按快門前先對畫面中心重新對焦（預設關閉；連拍與縮時不套用）。 */
+    val focusBeforeShot: Boolean = false,
     /** true：邏輯多鏡頭（縮放時由系統自動切換）；false：鎖定單一實體鏡頭，只做數位縮放。 */
     val autoLensSwitch: Boolean = true,
     val selectedLensId: String? = null,

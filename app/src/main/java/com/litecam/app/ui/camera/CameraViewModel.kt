@@ -183,6 +183,12 @@ class CameraViewModel(private val app: App) : ViewModel() {
                     lensId = s.selectedLensId,
                     targetLongEdge = if (s.alsoSaveOriginal) 0 else s.maxLongEdge,
                     flash = if (s.useFrontCamera && s.flash == FlashSetting.TORCH) FlashSetting.OFF else s.flash,
+                    // 之後會縮圖／重新壓縮：先用 100 輸出，最後只留一次有損壓縮
+                    jpegQuality = when {
+                        s.alsoSaveOriginal -> 95
+                        s.maxLongEdge > 0 || s.targetSizeKb > 0 -> 100
+                        else -> 92
+                    },
                     useLutEffect = s.lutId != null || _ui.value.lutEffectAttached,
                 )
             )
@@ -377,7 +383,7 @@ class CameraViewModel(private val app: App) : ViewModel() {
         singleCaptureJob = viewModelScope.launch {
             try {
                 captureMutex.withLock {
-                    if (_ui.value.mode == CameraMode.PHOTO) captureOnce()
+                    if (_ui.value.mode == CameraMode.PHOTO) captureOnce(refocus = settingsRepo.value.focusBeforeShot)
                 }
             } finally {
                 singleCaptureJob = null
@@ -407,8 +413,17 @@ class CameraViewModel(private val app: App) : ViewModel() {
     fun stopBurst() { burstJob?.cancel() }
 
     /** 拍一張並丟進存檔佇列。回傳是否成功。name 不為 null 時使用該檔名（縮時用）；silent = 不播快門聲。 */
-    private suspend fun captureOnce(name: String? = null, silent: Boolean = false): Boolean {
+    private suspend fun captureOnce(name: String? = null, silent: Boolean = false, refocus: Boolean = false): Boolean {
         val s = settingsRepo.value
+        if (refocus) {
+            try {
+                camera.focusBeforeCapture()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "focus before capture failed", e)
+            }
+        }
         if (!silent) c.sound.playShutter(s.shutterSound, s.shutterVolume)
         try {
             val tmp = withTimeout(CAPTURE_TIMEOUT_MS) { camera.capture() }

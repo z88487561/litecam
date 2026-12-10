@@ -45,6 +45,7 @@ class SettingsRepository(context: Context) {
             burst = sp.getBoolean("burst", d.burst),
             grid = enumOf("grid", d.grid),
             levelEnabled = sp.getBoolean("level", d.levelEnabled),
+            focusBeforeShot = sp.getBoolean("focusBeforeShot", d.focusBeforeShot),
             autoLensSwitch = sp.getBoolean("autoLens", d.autoLensSwitch),
             selectedLensId = sp.getString("lensId", null),
             volumeKey = enumOf("volumeKey", d.volumeKey),
@@ -79,6 +80,7 @@ class SettingsRepository(context: Context) {
             .putBoolean("burst", s.burst)
             .putString("grid", s.grid.name)
             .putBoolean("level", s.levelEnabled)
+            .putBoolean("focusBeforeShot", s.focusBeforeShot)
             .putBoolean("autoLens", s.autoLensSwitch)
             .putString("lensId", s.selectedLensId)
             .putString("volumeKey", s.volumeKey.name)

@@ -46,7 +46,7 @@ class PhotoPipelineTest {
 
         val result = PhotoPipeline().process(
             source,
-            OutputOptions(targetBytes = 72 * 1024L, maxLongEdge = 480),
+            OutputOptions(targetBytes = 72 * 1024L, maxLongEdge = 480, sharpen = 0f),
             perShot = listOf(processor),
         )
 
@@ -66,6 +66,21 @@ class PhotoPipelineTest {
 
         assertEquals(169, result.width)
         assertEquals(300, result.height)
+    }
+
+    @Test
+    fun sharpenKeepsFlatAreasAndBoostsEdges() {
+        val flat = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888).apply { eraseColor(0xff808080.toInt()) }
+        val flatOut = Sharpen.apply(flat, 0.5f)
+        assertEquals(0xff808080.toInt(), flatOut.getPixel(4, 4))
+
+        val edge = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)
+        for (y in 0 until 8) for (x in 0 until 8) edge.setPixel(x, y, if (x < 4) 0xff404040.toInt() else 0xffc0c0c0.toInt())
+        val edgeOut = Sharpen.apply(edge, 0.5f)
+        val darkSide = edgeOut.getPixel(3, 4) and 0xff
+        val lightSide = edgeOut.getPixel(4, 4) and 0xff
+        assertTrue("dark side should get darker: $darkSide", darkSide < 0x40)
+        assertTrue("light side should get lighter: $lightSide", lightSide > 0xc0)
     }
 
     private fun createJpeg(width: Int, height: Int): File {

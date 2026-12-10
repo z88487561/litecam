@@ -92,6 +92,11 @@ fun SettingsScreen(vm: CameraViewModel, onBack: () -> Unit) {
                 }
                 SwitchRow("水平儀", null, s.levelEnabled) { v -> vm.update { it.copy(levelEnabled = v) } }
                 SwitchRow(
+                    "拍照前重新對焦",
+                    "按快門時先對畫面中心對焦再拍（快門會稍慢，最多等 1.5 秒）；已點擊對焦、連拍、縮時不套用",
+                    s.focusBeforeShot
+                ) { v -> vm.update { it.copy(focusBeforeShot = v) } }
+                SwitchRow(
                     "前鏡頭：儲存與預覽相同（鏡像）",
                     "開啟＝照片和預覽畫面一樣（左右鏡像）；關閉＝儲存實際方向（與預覽左右相反）",
                     s.frontMirror

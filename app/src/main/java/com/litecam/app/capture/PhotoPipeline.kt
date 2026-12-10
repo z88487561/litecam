@@ -8,6 +8,8 @@ data class OutputOptions(
     val targetBytes: Long,
     /** 0 = 不限制 */
     val maxLongEdge: Int,
+    /** 縮小解析度後的銳化強度 0..1（0 = 不銳化）。只在真的有縮圖時才套用。 */
+    val sharpen: Float = 0.4f,
 )
 
 /** 暫存 JPEG →（解碼轉正 → 後處理 → 縮檔）→ 最終 JPEG bytes。 */
@@ -26,6 +28,8 @@ class PhotoPipeline(
 
         var bmp = SizeReducer.decodeOriented(src, opt.maxLongEdge)
         for (p in procs) bmp = p.process(bmp)
-        return SizeReducer.encode(bmp, opt.targetBytes)
+        // 縮圖會讓細節變軟 → 縮完、壓縮前銳化一次；之後只做「一次」JPEG 編碼
+        if (needResize && opt.sharpen > 0f) bmp = Sharpen.apply(bmp, opt.sharpen)
+        return SizeReducer.encode(bmp, opt.targetBytes, if (needResize) opt.sharpen else 0f)
     }
 }

@@ -27,6 +27,12 @@ interface CameraController {
     fun setLut(lut: com.litecam.app.filter.Lut3D?, strength: Float)
     fun focusAt(x: Float, y: Float)
 
+    /**
+     * 拍照前對畫面中心重新對焦並等待結果（最多 timeoutMs）。
+     * 3 秒內剛點擊過對焦時略過，保留使用者指定的對焦點。
+     */
+    suspend fun focusBeforeCapture(timeoutMs: Long = 1500L)
+
     /** 拍一張，回傳暫存 JPEG。後續縮檔／存檔由 pipeline 處理。 */
     suspend fun capture(): File
 }

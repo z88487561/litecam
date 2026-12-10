@@ -2,6 +2,7 @@ package com.litecam.app.camera
 
 import android.content.Context
 import android.hardware.camera2.CaptureRequest
+import android.os.SystemClock
 import android.util.Log
 import android.util.Rational
 import android.util.Size
@@ -29,11 +30,13 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.Observer
 import com.litecam.app.util.awaitOn
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.lang.ref.WeakReference
 import java.util.concurrent.TimeUnit
@@ -54,6 +57,8 @@ class CameraXController(
 
     private var zoomLive: LiveData<ZoomState>? = null
     private var zoomObserver: Observer<ZoomState>? = null
+
+    @Volatile private var lastTapFocusAt = 0L
 
     private val _info = MutableStateFlow(CameraInfoState())
     override val info: StateFlow<CameraInfoState> = _info.asStateFlow()
@@ -121,7 +126,7 @@ class CameraXController(
             .setResolutionSelector(captureSelector)
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
             .setFlashMode(config.flash.toCaptureMode())
-            .setJpegQuality(92)
+            .setJpegQuality(config.jpegQuality.coerceIn(1, 100))
             .build()
 
         val viewPort = ViewPort.Builder(Rational(3, 4), Surface.ROTATION_0)
@@ -247,6 +252,26 @@ class CameraXController(
             point, FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
         ).setAutoCancelDuration(3, TimeUnit.SECONDS).build()
         cam.cameraControl.startFocusAndMetering(action)
+        lastTapFocusAt = SystemClock.elapsedRealtime()
+    }
+
+    override suspend fun focusBeforeCapture(timeoutMs: Long) {
+        val pv = previewRef?.get() ?: return
+        val cam = camera ?: return
+        if (SystemClock.elapsedRealtime() - lastTapFocusAt < TAP_FOCUS_HOLD_MS) return   // 保留使用者點選的對焦點
+        if (pv.width <= 0 || pv.height <= 0) return
+        val point = pv.meteringPointFactory.createPoint(pv.width / 2f, pv.height / 2f)
+        val action = FocusMeteringAction.Builder(
+            point, FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
+        ).setAutoCancelDuration(2, TimeUnit.SECONDS).build()
+        try {
+            // 逾時就直接拍，不讓快門卡住
+            withTimeoutOrNull(timeoutMs) { cam.cameraControl.startFocusAndMetering(action).awaitOn(app) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("CameraXController", "focus before capture failed", e)
+        }
     }
 
     override suspend fun capture(): File {
@@ -265,6 +290,10 @@ class CameraXController(
                 }
             })
         }
+    }
+
+    private companion object {
+        const val TAP_FOCUS_HOLD_MS = 3_000L
     }
 
     private fun FlashSetting.toCaptureMode(): Int = when (this) {

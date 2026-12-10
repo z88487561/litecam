@@ -40,4 +40,6 @@ data class CameraConfig(
     val flash: FlashSetting,
     /** 選了 LUT：把 GPU 預覽管線掛進 CameraX。 */
     val useLutEffect: Boolean = false,
+    /** CameraX 輸出 JPEG 品質。之後還會重新壓縮時用 100，避免第一次壓縮先損失細節。 */
+    val jpegQuality: Int = 92,
 )
