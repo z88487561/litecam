@@ -482,8 +482,15 @@ class CameraViewModel(private val app: App) : ViewModel() {
             "LC_${stamp}_${"%03d".format(counter.incrementAndGet() % 1000)}"
         }
         try {
+            val notices = mutableListOf<String>()
             if (s.alsoSaveOriginal) {
-                c.saver.save(tmp.readBytes(), "${name}_orig.jpg", s.saveTreeUri)
+                try {
+                    val original = c.saver.save(tmp.readBytes(), "${name}_orig.jpg", s.saveTreeUri)
+                    if (original.usedFallback) notices += "原圖已改存至 Pictures/LiteCam"
+                } catch (e: Exception) {
+                    Log.e(TAG, "original photo save failed", e)
+                    notices += "原圖存檔失敗"
+                }
             }
             // 套用「拍攝當下」的濾鏡設定（存檔排隊期間改設定也不會影響這張）
             val perShot: List<PhotoProcessor> = buildList {
@@ -501,9 +508,11 @@ class CameraViewModel(private val app: App) : ViewModel() {
                 ),
                 perShot
             )
-            val uri = c.saver.save(bytes, "$name.jpg", s.saveTreeUri)
-            settingsRepo.lastPhotoUri = uri.toString()
-            loadThumb(uri)
+            val saved = c.saver.save(bytes, "$name.jpg", s.saveTreeUri)
+            settingsRepo.lastPhotoUri = saved.uri.toString()
+            loadThumb(saved.uri)
+            if (saved.usedFallback) notices += "照片已改存至 Pictures/LiteCam"
+            if (notices.isNotEmpty()) postMessage(notices.distinct().joinToString("；"))
         } finally {
             tmp.delete()
         }
