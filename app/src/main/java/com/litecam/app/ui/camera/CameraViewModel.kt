@@ -230,10 +230,18 @@ class CameraViewModel(private val app: App) : ViewModel() {
 
     fun cycleTimer() {
         val steps = listOf(0, 3, 5, 10)
-        val cur = settingsRepo.value.timerSec
+        val current = settingsRepo.value
+        val cur = current.timerSec
         val next = steps[(steps.indexOf(cur).coerceAtLeast(0) + 1) % steps.size]
-        update { it.copy(timerSec = next) }
-        postMessage(if (next == 0) "倒數已關閉" else "已設定 $next 秒倒數")
+        if (next > 0) stopBurst()
+        update { it.copy(timerSec = next, burst = if (next > 0) false else it.burst) }
+        postMessage(
+            when {
+                next == 0 -> "倒數已關閉"
+                current.burst -> "已設定 $next 秒倒數，連拍已關閉"
+                else -> "已設定 $next 秒倒數"
+            }
+        )
     }
 
     fun cycleAspect() {
@@ -241,7 +249,17 @@ class CameraViewModel(private val app: App) : ViewModel() {
         update { it.copy(aspect = order[(it.aspect.ordinal + 1) % order.size]) }
     }
 
-    fun toggleBurst() = update { it.copy(burst = !it.burst) }
+    fun toggleBurst() {
+        val enabling = !settingsRepo.value.burst
+        if (enabling && settingsRepo.value.timerSec > 0) {
+            countdownJob?.cancel()
+            _ui.update { it.copy(countdown = 0) }
+            update { it.copy(burst = true, timerSec = 0) }
+            postMessage("連拍已開啟，倒數已關閉")
+        } else {
+            update { it.copy(burst = !it.burst) }
+        }
+    }
 
     // ---------- 濾鏡 / 場景 ----------
     fun setFilter(id: String?) = update { it.copy(filterId = id, sceneMode = SceneMode.AUTO) }
@@ -368,7 +386,7 @@ class CameraViewModel(private val app: App) : ViewModel() {
     }
 
     fun startBurst() {
-        if (_ui.value.tl.running || _ui.value.mode != CameraMode.PHOTO) return
+        if (_ui.value.tl.running || _ui.value.mode != CameraMode.PHOTO || settingsRepo.value.timerSec > 0) return
         if (burstJob?.isActive == true) return
         burstJob = viewModelScope.launch {
             var n = 0
@@ -520,7 +538,7 @@ class CameraViewModel(private val app: App) : ViewModel() {
             VolumeKeyAction.ZOOM -> { zoomBy(if (up) 1.08f else 0.93f); true }
             VolumeKeyAction.SHUTTER -> {
                 if (repeat == 0) {
-                    if (s.burst && _ui.value.mode == CameraMode.PHOTO) startBurst() else onShutter()
+                    if (s.burst && s.timerSec == 0 && _ui.value.mode == CameraMode.PHOTO) startBurst() else onShutter()
                 }
                 true
             }
@@ -531,7 +549,9 @@ class CameraViewModel(private val app: App) : ViewModel() {
         if (inSettings) return false
         val s = settingsRepo.value
         if (s.volumeKey == VolumeKeyAction.OFF) return false
-        if (s.volumeKey == VolumeKeyAction.SHUTTER && s.burst && _ui.value.mode == CameraMode.PHOTO) stopBurst()
+        if (s.volumeKey == VolumeKeyAction.SHUTTER && s.burst && s.timerSec == 0 &&
+            _ui.value.mode == CameraMode.PHOTO
+        ) stopBurst()
         return true
     }
 

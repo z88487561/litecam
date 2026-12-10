@@ -381,7 +381,9 @@ fun CameraScreen(
                     ShutterButton(
                         mode = ui.mode,
                         running = ui.tl.running,
-                        burst = s.burst && ui.mode == CameraMode.PHOTO,
+                        burst = s.burst && s.timerSec == 0 && ui.mode == CameraMode.PHOTO,
+                        timerSec = s.timerSec,
+                        countdown = ui.countdown,
                         onTap = { vm.onShutter() },
                         onBurstStart = { vm.startBurst() },
                         onBurstStop = { vm.stopBurst() },
@@ -572,13 +574,15 @@ private fun ShutterButton(
     mode: CameraMode,
     running: Boolean,
     burst: Boolean,
+    timerSec: Int,
+    countdown: Int,
     onTap: () -> Unit,
     onBurstStart: () -> Unit,
     onBurstStop: () -> Unit,
 ) {
     var pressed by remember { mutableStateOf(false) }
     val haptic = LocalHapticFeedback.current
-    Canvas(
+    Box(
         Modifier.size(84.dp).pointerInput(burst, mode) {
             detectTapGestures(
                 onTap = {
@@ -605,27 +609,38 @@ private fun ShutterButton(
                     }
                 }
             )
-        }
+        },
+        contentAlignment = Alignment.Center,
     ) {
-        val r = size.minDimension / 2
-        drawCircle(Color.White, radius = r - 2.dp.toPx(), style = Stroke(width = 4.dp.toPx()))
-        if (mode == CameraMode.TIMELAPSE && running) {
-            val side = r * 0.9f
-            drawRoundRect(
-                RecordRed,
-                topLeft = Offset(center.x - side / 2, center.y - side / 2),
-                size = Size(side, side),
-                cornerRadius = CornerRadius(8.dp.toPx()),
-            )
-        } else {
-            val inner = (r - 10.dp.toPx()) * if (pressed) 0.86f else 1f
-            drawCircle(
-                when {
-                    burst -> Accent
-                    mode == CameraMode.TIMELAPSE -> RecordRed
-                    else -> Color.White
-                },
-                radius = inner,
+        Canvas(Modifier.fillMaxSize()) {
+            val r = size.minDimension / 2
+            drawCircle(Color.White, radius = r - 2.dp.toPx(), style = Stroke(width = 4.dp.toPx()))
+            if (mode == CameraMode.TIMELAPSE && running) {
+                val side = r * 0.9f
+                drawRoundRect(
+                    RecordRed,
+                    topLeft = Offset(center.x - side / 2, center.y - side / 2),
+                    size = Size(side, side),
+                    cornerRadius = CornerRadius(8.dp.toPx()),
+                )
+            } else {
+                val inner = (r - 10.dp.toPx()) * if (pressed) 0.86f else 1f
+                drawCircle(
+                    when {
+                        burst -> Accent
+                        mode == CameraMode.TIMELAPSE -> RecordRed
+                        else -> Color.White
+                    },
+                    radius = inner,
+                )
+            }
+        }
+        if (mode == CameraMode.PHOTO && !burst && (countdown > 0 || timerSec > 0)) {
+            Text(
+                text = if (countdown > 0) countdown.toString() else "${timerSec}s",
+                color = Color.Black,
+                fontSize = if (countdown > 0) 20.sp else 16.sp,
+                fontWeight = FontWeight.Bold,
             )
         }
     }
