@@ -6,12 +6,6 @@ import com.litecam.app.camera.FlashSetting
 enum class GridMode(val label: String) { OFF("關閉"), THIRDS("九宮格"), CENTER("中心十字") }
 enum class VolumeKeyAction(val label: String) { SHUTTER("快門"), ZOOM("縮放"), OFF("無動作") }
 enum class ShutterSoundType(val label: String) { OFF("靜音"), SYSTEM("系統快門聲"), CLICK("機械喀嚓"), SOFT("輕柔") }
-enum class GalleryMode(val label: String) {
-    BUILTIN("內建相簿（可左右滑動）"),
-    SYSTEM_VIEW("系統檢視器（通常只顯示單張）"),
-    SYSTEM_APP("開啟系統相簿 App"),
-}
-
 enum class TimelapseLimit(val label: String) { NONE("不限"), COUNT("張數"), DURATION("時間") }
 
 enum class ThemeMode(val label: String) { SYSTEM("跟隨系統"), LIGHT("淺色"), DARK("深色") }
@@ -47,7 +41,6 @@ data class CameraSettings(
     val leftHanded: Boolean = false,
     /** 前鏡頭：true = 儲存結果與預覽相同（左右鏡像）；false = 儲存實際方向。 */
     val frontMirror: Boolean = false,
-    val galleryMode: GalleryMode = GalleryMode.BUILTIN,
     // 間隔攝影（縮時）
     val tlIntervalSec: Int = 5,
     val tlLimit: TimelapseLimit = TimelapseLimit.COUNT,

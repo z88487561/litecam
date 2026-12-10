@@ -13,7 +13,7 @@ android {
         minSdk = 29          // 29+: MediaStore 免儲存權限寫入、不必處理舊版 WRITE_EXTERNAL_STORAGE
         targetSdk = 35
         versionCode = 1
-        versionName = "0.6.0"
+        versionName = "0.7.0"
     }
 
     // 正式簽名：只有在環境變數存在時才啟用（GitHub Actions 由 Secrets 帶入）。
@@ -61,6 +61,7 @@ dependencies {
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material:material-icons-extended")
 
     implementation("androidx.camera:camera-core:$cameraxVersion")
     implementation("androidx.camera:camera-camera2:$cameraxVersion")

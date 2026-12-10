@@ -23,7 +23,10 @@ import androidx.compose.ui.unit.sp
 import com.litecam.app.sensor.LevelState
 import com.litecam.app.settings.GridMode
 
-val Accent = Color(0xFFFFD60A)
+// 配色參考 Google 相機：深色半透明面板、淡藍色的「選取／啟用」狀態
+val Accent = Color(0xFFD2E3FC)
+val OnAccent = Color(0xFF041E49)
+val Scrim = Color(0x99202124)
 
 @Composable
 fun GridOverlay(mode: GridMode, modifier: Modifier = Modifier) {
@@ -81,12 +84,63 @@ fun FocusRing(center: Offset, modifier: Modifier = Modifier) {
 fun Chip(text: String, active: Boolean = false, onLongClick: (() -> Unit)? = null, onClick: () -> Unit) {
     val base = Modifier
         .clip(RoundedCornerShape(50))
-        .background(if (active) Accent else Color(0x88000000))
+        .background(if (active) Accent else Color(0x66FFFFFF).copy(alpha = 0.16f))
     val gesture = if (onLongClick == null) Modifier.clickable(onClick = onClick)
     else Modifier.pointerInput(onClick, onLongClick) {
         detectTapGestures(onTap = { onClick() }, onLongPress = { onLongClick() })
     }
     Box(base.then(gesture).padding(horizontal = 14.dp, vertical = 9.dp)) {
-        Text(text, color = if (active) Color.Black else Color.White, fontSize = 13.sp)
+        Text(text, color = if (active) OnAccent else Color.White, fontSize = 13.sp)
+    }
+}
+
+
+/** 圓形圖示按鈕（上方工具列、翻轉鏡頭等）。 */
+@Composable
+fun CircleIconButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    description: String,
+    modifier: Modifier = Modifier,
+    size: androidx.compose.ui.unit.Dp = 44.dp,
+    active: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier.size(size).clip(CircleShape)
+            .background(if (active) Accent else Scrim)
+            .clickable(onClick = onClick),
+        contentAlignment = androidx.compose.ui.Alignment.Center,
+    ) {
+        androidx.compose.material3.Icon(
+            icon, contentDescription = description,
+            tint = if (active) OnAccent else Color.White,
+            modifier = Modifier.size(size * 0.5f),
+        )
+    }
+}
+
+/** 快速設定面板的圖示＋文字方塊。 */
+@Composable
+fun QuickTile(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    active: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    androidx.compose.foundation.layout.Column(
+        modifier.clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick).padding(vertical = 6.dp),
+        horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
+    ) {
+        Box(
+            Modifier.size(48.dp).clip(CircleShape).background(if (active) Accent else Color(0x33FFFFFF)),
+            contentAlignment = androidx.compose.ui.Alignment.Center,
+        ) {
+            androidx.compose.material3.Icon(
+                icon, contentDescription = label,
+                tint = if (active) OnAccent else Color.White, modifier = Modifier.size(24.dp)
+            )
+        }
+        Text(label, color = Color.White, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
     }
 }

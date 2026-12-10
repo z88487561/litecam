@@ -61,6 +61,9 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 
+/** 拍攝模式（相機底部的模式列）。之後可再加：人像、文件、證件照… */
+enum class CameraMode(val label: String) { TIMELAPSE("縮時"), PHOTO("相機") }
+
 /** 間隔攝影狀態。total=0 表示不限張數。 */
 data class TimelapseState(
     val running: Boolean = false,
@@ -83,6 +86,7 @@ data class CameraUiState(
     /** 本次使用期間用過 LUT：GPU 管線保持掛著，之後在 LUT／無 LUT 間切換就不必重新綁定（避免閃一下）。 */
     val lutEffectAttached: Boolean = false,
     val tl: TimelapseState = TimelapseState(),
+    val mode: CameraMode = CameraMode.PHOTO,
 )
 
 class CameraViewModel(private val app: App) : ViewModel() {
@@ -284,8 +288,18 @@ class CameraViewModel(private val app: App) : ViewModel() {
     fun update(block: (CameraSettings) -> CameraSettings) = settingsRepo.update(block)
 
     // ---------- 拍照 ----------
+    fun setMode(m: CameraMode) {
+        if (_ui.value.tl.running) return
+        _ui.update { it.copy(mode = m) }
+    }
+
     fun onShutter() {
-        if (_ui.value.tl.running) return          // 縮時進行中：快門鍵不動作（避免誤觸）
+        // 縮時模式：快門鍵 = 開始／停止
+        if (_ui.value.mode == CameraMode.TIMELAPSE) {
+            if (_ui.value.tl.running) stopTimelapse() else startTimelapse()
+            return
+        }
+        if (_ui.value.tl.running) return
         // 只有「倒數中」再按一次才是取消；拍攝中的照片不會被取消
         if (countdownJob?.isActive == true) {
             countdownJob?.cancel()
@@ -439,7 +453,7 @@ class CameraViewModel(private val app: App) : ViewModel() {
     /** 回傳 true 表示已處理（Activity 要吃掉按鍵，避免系統音量條跳出）。 */
     fun onVolumeKeyDown(up: Boolean, repeat: Int): Boolean {
         if (inSettings) return false
-        if (_ui.value.tl.running) return true     // 縮時中吃掉音量鍵，避免誤觸
+        if (_ui.value.tl.running) return true     // 縮時中吃掉音量鍵，避免誤觸（要停止請按畫面上的停止）
         val s = settingsRepo.value
         return when (s.volumeKey) {
             VolumeKeyAction.OFF -> false

@@ -39,7 +39,6 @@ import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.litecam.app.camera.AspectMode
 import com.litecam.app.camera.LensManager
-import com.litecam.app.settings.GalleryMode
 import com.litecam.app.settings.GridMode
 import com.litecam.app.settings.ShutterSoundType
 import com.litecam.app.settings.ThemeMode
@@ -122,9 +121,6 @@ fun SettingsScreen(vm: CameraViewModel, onBack: () -> Unit) {
                 }
 
                 Header("介面")
-                ChoiceRow("點縮圖開啟", s.galleryMode, GalleryMode.values().map { it to it.label }) { v ->
-                    vm.update { it.copy(galleryMode = v) }
-                }
                 ChoiceRow("外觀", s.themeMode, ThemeMode.values().map { it to it.label }) { v ->
                     vm.update { it.copy(themeMode = v) }
                 }

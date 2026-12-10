@@ -7,7 +7,14 @@ import android.provider.DocumentsContract
 import android.provider.MediaStore
 import androidx.documentfile.provider.DocumentFile
 
-class GalleryItem(val uri: Uri, val name: String, val dateMs: Long, val sizeBytes: Long)
+class GalleryItem(
+    val uri: Uri,
+    val name: String,
+    val dateMs: Long,
+    val sizeBytes: Long,
+    /** 顯示用的位置（例如 Pictures/LiteCam/）。 */
+    val folder: String = "",
+)
 
 /** 列出 LiteCam 拍的照片：預設資料夾（Pictures/LiteCam）＋使用者指定的資料夾，新的在前。 */
 class GalleryRepository(private val context: Context) {
@@ -22,6 +29,7 @@ class GalleryRepository(private val context: Context) {
                 MediaStore.Images.Media.DISPLAY_NAME,
                 MediaStore.Images.Media.DATE_ADDED,
                 MediaStore.Images.Media.SIZE,
+                MediaStore.Images.Media.RELATIVE_PATH,
             )
             context.contentResolver.query(
                 base, proj,
@@ -34,6 +42,7 @@ class GalleryRepository(private val context: Context) {
                         c.getString(1) ?: "",
                         c.getLong(2) * 1000L,
                         c.getLong(3),
+                        c.getString(4) ?: "",
                     )
                 }
             }
@@ -43,7 +52,7 @@ class GalleryRepository(private val context: Context) {
             runCatching {
                 DocumentFile.fromTreeUri(context, Uri.parse(treeUri))?.listFiles()
                     ?.filter { it.isFile && it.type?.startsWith("image/") == true }
-                    ?.forEach { out += GalleryItem(it.uri, it.name ?: "", it.lastModified(), it.length()) }
+                    ?.forEach { out += GalleryItem(it.uri, it.name ?: "", it.lastModified(), it.length(), "自訂資料夾") }
             }
         }
         return out.sortedByDescending { it.dateMs }   // 穩定排序：同一秒內維持查詢順序（新→舊）
