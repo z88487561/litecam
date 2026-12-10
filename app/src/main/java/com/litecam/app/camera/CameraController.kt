@@ -23,6 +23,10 @@ interface CameraController {
     /** 鎖定／解除 曝光(AE)、白平衡(AWB)、對焦(AF)。縮時攝影用，讓每一張的參數一致。 */
     fun setCaptureLock(locked: Boolean)
 
+    /** 套用／清除 Camera2 手動曝光參數。 */
+    suspend fun setManualExposure(exposureTimeNs: Long, sensitivityIso: Int)
+    suspend fun clearManualExposure()
+
     /** 更新預覽的 LUT 與強度（GPU 管線已掛上時即時生效）。 */
     fun setLut(lut: com.litecam.app.filter.Lut3D?, strength: Float)
     fun focusAt(x: Float, y: Float)

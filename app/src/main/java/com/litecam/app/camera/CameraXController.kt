@@ -1,6 +1,7 @@
 package com.litecam.app.camera
 
 import android.content.Context
+import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CaptureRequest
 import android.util.Log
 import android.util.Rational
@@ -8,6 +9,7 @@ import android.util.Size
 import android.view.OrientationEventListener
 import android.view.Surface
 import androidx.camera.camera2.interop.Camera2CameraControl
+import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.camera2.interop.CaptureRequestOptions
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.Camera
@@ -157,12 +159,40 @@ class CameraXController(
         cam.cameraControl.enableTorch(config.flash == FlashSetting.TORCH)
 
         val ev = cam.cameraInfo.exposureState
+        val camera2Info = Camera2CameraInfo.from(cam.cameraInfo)
+        val capabilities = camera2Info.getCameraCharacteristic(
+            CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES
+        )
+        val exposureRange = camera2Info.getCameraCharacteristic(
+            CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE
+        )
+        val sensitivityRange = camera2Info.getCameraCharacteristic(
+            CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE
+        )
+        val maxFrameDuration = camera2Info.getCameraCharacteristic(
+            CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION
+        ) ?: 0L
+        val hasManualSensor = capabilities?.contains(
+            CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR
+        ) == true && exposureRange != null && sensitivityRange != null
+        val maxExposureTime = if (hasManualSensor) {
+            if (maxFrameDuration > 0L) {
+                minOf(exposureRange!!.upper, (maxFrameDuration - 5_000_000L).coerceAtLeast(exposureRange.lower))
+            } else {
+                exposureRange!!.upper
+            }
+        } else 0L
         _info.update {
             it.copy(
                 evIndex = 0,
                 evMin = if (ev.isExposureCompensationSupported) ev.exposureCompensationRange.lower else 0,
                 evMax = if (ev.isExposureCompensationSupported) ev.exposureCompensationRange.upper else 0,
                 evStep = ev.exposureCompensationStep.toFloat(),
+                manualSensorSupported = hasManualSensor,
+                minExposureTimeNs = if (hasManualSensor) exposureRange!!.lower else 0L,
+                maxExposureTimeNs = maxExposureTime,
+                minSensitivityIso = if (hasManualSensor) sensitivityRange!!.lower else 0,
+                maxSensitivityIso = if (hasManualSensor) sensitivityRange!!.upper else 0,
                 hasFlash = cam.cameraInfo.hasFlashUnit(),
             )
         }
@@ -230,6 +260,26 @@ class CameraXController(
         } else {
             c2.clearCaptureRequestOptions()
         }
+    }
+
+    override suspend fun setManualExposure(exposureTimeNs: Long, sensitivityIso: Int) {
+        val cam = camera ?: error("相機尚未就緒")
+        val info = _info.value
+        check(info.manualSensorSupported) { "此鏡頭不支援手動曝光" }
+        val exposure = exposureTimeNs.coerceIn(info.minExposureTimeNs, info.maxExposureTimeNs)
+        val sensitivity = sensitivityIso.coerceIn(info.minSensitivityIso, info.maxSensitivityIso)
+        val frameDuration = exposure + 5_000_000L
+        val options = CaptureRequestOptions.Builder()
+            .setCaptureRequestOption(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
+            .setCaptureRequestOption(CaptureRequest.SENSOR_EXPOSURE_TIME, exposure)
+            .setCaptureRequestOption(CaptureRequest.SENSOR_FRAME_DURATION, frameDuration)
+            .setCaptureRequestOption(CaptureRequest.SENSOR_SENSITIVITY, sensitivity)
+            .build()
+        Camera2CameraControl.from(cam.cameraControl).setCaptureRequestOptions(options).awaitOn(app)
+    }
+
+    override suspend fun clearManualExposure() {
+        camera?.let { Camera2CameraControl.from(it.cameraControl).clearCaptureRequestOptions().awaitOn(app) }
     }
 
     override fun setExposureIndex(index: Int) {

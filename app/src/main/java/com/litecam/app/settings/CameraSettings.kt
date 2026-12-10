@@ -20,6 +20,8 @@ data class CameraSettings(
     val flash: FlashSetting = FlashSetting.OFF,
     val timerSec: Int = 0,
     val burst: Boolean = false,
+    val longExposureSec: Int = 2,
+    val longExposureIso: Int = 100,
     val grid: GridMode = GridMode.THIRDS,
     val levelEnabled: Boolean = true,
     /** true：邏輯多鏡頭（縮放時由系統自動切換）；false：鎖定單一實體鏡頭，只做數位縮放。 */

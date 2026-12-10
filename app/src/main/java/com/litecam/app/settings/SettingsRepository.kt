@@ -43,6 +43,8 @@ class SettingsRepository(context: Context) {
             flash = enumOf("flash", d.flash),
             timerSec = sp.getInt("timerSec", d.timerSec),
             burst = sp.getBoolean("burst", d.burst),
+            longExposureSec = sp.getInt("longExposureSec", d.longExposureSec),
+            longExposureIso = sp.getInt("longExposureIso", d.longExposureIso),
             grid = enumOf("grid", d.grid),
             levelEnabled = sp.getBoolean("level", d.levelEnabled),
             autoLensSwitch = sp.getBoolean("autoLens", d.autoLensSwitch),
@@ -77,6 +79,8 @@ class SettingsRepository(context: Context) {
             .putString("flash", s.flash.name)
             .putInt("timerSec", s.timerSec)
             .putBoolean("burst", s.burst)
+            .putInt("longExposureSec", s.longExposureSec)
+            .putInt("longExposureIso", s.longExposureIso)
             .putString("grid", s.grid.name)
             .putBoolean("level", s.levelEnabled)
             .putBoolean("autoLens", s.autoLensSwitch)

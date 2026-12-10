@@ -235,6 +235,24 @@ fun CameraScreen(
                     modifier = Modifier.align(Alignment.Center)
                 )
             }
+            if (ui.nightFramesRemaining > 0) {
+                Text(
+                    "夜景合成 ${4 - ui.nightFramesRemaining}/3",
+                    color = Color.White,
+                    fontSize = 18.sp,
+                    modifier = Modifier.align(Alignment.Center)
+                        .clip(RoundedCornerShape(12.dp)).background(Scrim).padding(14.dp),
+                )
+            }
+            if (ui.longExposureRemainingSeconds > 0) {
+                Text(
+                    "長曝光中 ${ui.longExposureRemainingSeconds} 秒",
+                    color = Color.White,
+                    fontSize = 18.sp,
+                    modifier = Modifier.align(Alignment.Center)
+                        .clip(RoundedCornerShape(12.dp)).background(Scrim).padding(14.dp),
+                )
+            }
 
             // 輸出設定（左上角小標籤）
             val sizeLabel = buildString {

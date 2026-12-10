@@ -21,6 +21,11 @@ data class CameraInfoState(
     val evMin: Int = 0,
     val evMax: Int = 0,
     val evStep: Float = 0f,
+    val manualSensorSupported: Boolean = false,
+    val minExposureTimeNs: Long = 0L,
+    val maxExposureTimeNs: Long = 0L,
+    val minSensitivityIso: Int = 0,
+    val maxSensitivityIso: Int = 0,
     val hasFlash: Boolean = false,
     /** 後置實體鏡頭（裝置有開放時）。少於 2 顆時，「自動切換鏡頭」開關不顯示。 */
     val lenses: List<LensOption> = emptyList(),

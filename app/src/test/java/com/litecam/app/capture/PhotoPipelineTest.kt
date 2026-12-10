@@ -68,6 +68,21 @@ class PhotoPipelineTest {
         assertEquals(300, result.height)
     }
 
+    @Test
+    fun mergesNightStackIntoAnAlignedJpeg() {
+        val source = createJpeg(320, 240)
+        val second = createJpeg(320, 240)
+        val third = createJpeg(320, 240)
+
+        val merged = NightStackMerger.merge(listOf(source, second, third), 320, source.parentFile!!)
+        files += merged
+
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(merged.path, bounds)
+        assertEquals(320, bounds.outWidth)
+        assertEquals(240, bounds.outHeight)
+    }
+
     private fun createJpeg(width: Int, height: Int): File {
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val pixels = IntArray(width * height)

@@ -48,6 +48,7 @@ import com.litecam.app.ui.camera.CameraViewModel
 @Composable
 fun SettingsScreen(vm: CameraViewModel, onBack: () -> Unit) {
     val s by vm.settings.collectAsStateWithLifecycle()
+    val info by vm.camInfo.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
@@ -98,6 +99,40 @@ fun SettingsScreen(vm: CameraViewModel, onBack: () -> Unit) {
                 ) { v -> vm.update { it.copy(frontMirror = v) } }
                 ChoiceRow("音量鍵", s.volumeKey, VolumeKeyAction.values().map { it to it.label }) { v ->
                     vm.update { it.copy(volumeKey = v) }
+                }
+
+                Header("長曝光")
+                if (!info.manualSensorSupported ||
+                    info.minExposureTimeNs > 1_000_000_000L ||
+                    info.maxExposureTimeNs < 1_000_000_000L
+                ) {
+                    Hint("目前鏡頭不支援 1 秒以上的 Camera2 手動曝光。")
+                } else {
+                    val exposureOptions = listOf(1, 2, 4, 8, 15, 30)
+                        .filter {
+                            val exposure = it * 1_000_000_000L
+                            exposure in info.minExposureTimeNs..info.maxExposureTimeNs
+                        }
+                    val isoOptions = (
+                        listOf(info.minSensitivityIso, 50, 100, 200, 400, 800, 1600, 3200, info.maxSensitivityIso)
+                            .filter { it in info.minSensitivityIso..info.maxSensitivityIso }
+                            .distinct()
+                            .sorted()
+                        )
+                    ChoiceRow("曝光時間", s.longExposureSec, exposureOptions.map { it to "$it 秒" }) { v ->
+                        vm.update { it.copy(longExposureSec = v) }
+                    }
+                    ChoiceRow("ISO", s.longExposureIso, isoOptions.map { it to it.toString() }) { v ->
+                        vm.update { it.copy(longExposureIso = v) }
+                    }
+                    Hint(
+                        "支援範圍：%.2f–%.1f 秒，ISO %d–%d".format(
+                            info.minExposureTimeNs / 1_000_000_000f,
+                            info.maxExposureTimeNs / 1_000_000_000f,
+                            info.minSensitivityIso,
+                            info.maxSensitivityIso,
+                        )
+                    )
                 }
 
                 Header("快門聲")

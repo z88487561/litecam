@@ -23,6 +23,7 @@ import com.litecam.app.capture.AspectCropProcessor
 import com.litecam.app.capture.FilterProcessor
 import com.litecam.app.capture.LutProcessor
 import com.litecam.app.capture.MirrorProcessor
+import com.litecam.app.capture.NightStackMerger
 import com.litecam.app.filter.LutRepository
 import com.litecam.app.capture.OutputOptions
 import com.litecam.app.capture.PhotoProcessor
@@ -63,7 +64,12 @@ import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 
 /** 拍攝模式（相機底部的模式列）。之後可再加：人像、文件、證件照… */
-enum class CameraMode(val label: String) { TIMELAPSE("縮時"), PHOTO("相機") }
+enum class CameraMode(val label: String) {
+    TIMELAPSE("縮時"),
+    PHOTO("相機"),
+    NIGHT("夜景"),
+    LONG_EXPOSURE("長曝光"),
+}
 
 /** 間隔攝影狀態。total=0 表示不限張數。 */
 data class TimelapseState(
@@ -81,6 +87,8 @@ data class CameraUiState(
     val thumb: Bitmap? = null,
     val message: String? = null,
     val pendingSaves: Int = 0,
+    val nightFramesRemaining: Int = 0,
+    val longExposureRemainingSeconds: Int = 0,
     val lutNames: List<String> = emptyList(),
     /** 相機卡住／連續失敗時 +1，UI 會據此重新綁定相機。 */
     val rebindTick: Int = 0,
@@ -109,6 +117,7 @@ class CameraViewModel(private val app: App) : ViewModel() {
         val settings: CameraSettings,
         val name: String?,
         val aspectRatio: Float?,
+        val originalFile: File? = null,
     )
     private val saveQueue = Channel<SaveJob>(Channel.UNLIMITED)
     private var tlJob: Job? = null
@@ -305,6 +314,15 @@ class CameraViewModel(private val app: App) : ViewModel() {
     // ---------- 拍照 ----------
     fun setMode(m: CameraMode) {
         if (_ui.value.tl.running) return
+        if (m != _ui.value.mode) stopBurst()
+        if (m == CameraMode.LONG_EXPOSURE &&
+            (!camInfo.value.manualSensorSupported ||
+                camInfo.value.minExposureTimeNs > 1_000_000_000L ||
+                camInfo.value.maxExposureTimeNs < 1_000_000_000L)
+        ) {
+            postMessage("此鏡頭不支援 1 秒以上的手動曝光")
+            return
+        }
         _ui.update { it.copy(mode = m) }
     }
 
@@ -341,13 +359,22 @@ class CameraViewModel(private val app: App) : ViewModel() {
         AspectMode.FULL -> fullAspectRatio
     }
 
-    /** 拍照請求獨立成自己的協程：不會被倒數／連拍的取消牽連；多個請求依序排隊。 */
+    /** 拍照請求獨立成自己的協程：不會被倒數取消牽連；多個請求依序排隊。 */
     private fun requestCapture() {
-        viewModelScope.launch { captureMutex.withLock { captureOnce() } }
+        viewModelScope.launch {
+            captureMutex.withLock {
+                when (_ui.value.mode) {
+                    CameraMode.PHOTO -> captureOnce()
+                    CameraMode.NIGHT -> captureNightSequence()
+                    CameraMode.LONG_EXPOSURE -> captureManualExposure()
+                    CameraMode.TIMELAPSE -> Unit
+                }
+            }
+        }
     }
 
     fun startBurst() {
-        if (_ui.value.tl.running) return
+        if (_ui.value.tl.running || _ui.value.mode != CameraMode.PHOTO) return
         if (burstJob?.isActive == true) return
         burstJob = viewModelScope.launch {
             var n = 0
@@ -355,8 +382,11 @@ class CameraViewModel(private val app: App) : ViewModel() {
                 // 存檔處理跟不上時稍等，避免暫存檔與記憶體堆積
                 while (isActive && _ui.value.pendingSaves >= MAX_PENDING_SAVES) delay(40)
                 if (!isActive) break
-                // 已經開始的這一張要拍完，不因放開手指而中斷
-                withContext(NonCancellable) { captureMutex.withLock { captureOnce() } }
+                // 等待拍攝鎖時可取消；只有已開始的曝光會完成，不會在放開後再啟動新一張。
+                captureMutex.withLock {
+                    if (isActive) withContext(NonCancellable) { captureOnce() }
+                }
+                if (!isActive) break
                 n++
             }
         }
@@ -371,8 +401,7 @@ class CameraViewModel(private val app: App) : ViewModel() {
         try {
             val tmp = withTimeout(CAPTURE_TIMEOUT_MS) { camera.capture() }
             consecutiveFailures = 0
-            _ui.update { it.copy(pendingSaves = it.pendingSaves + 1) }
-            saveQueue.trySend(SaveJob(tmp, s, name, captureAspectRatio(s)))
+            enqueueSave(tmp, s, name, captureAspectRatio(s))
             return true
         } catch (e: TimeoutCancellationException) {
             Log.e(TAG, "capture timeout", e)
@@ -387,6 +416,116 @@ class CameraViewModel(private val app: App) : ViewModel() {
             postMessage("拍攝失敗" + (code?.let { "（代碼 $it）" } ?: ""))
             if (++consecutiveFailures >= 2) { consecutiveFailures = 0; recoverCamera() }
             return false
+        }
+    }
+
+    private fun enqueueSave(
+        file: File,
+        settings: CameraSettings,
+        name: String?,
+        aspectRatio: Float?,
+        originalFile: File? = null,
+    ) {
+        _ui.update { it.copy(pendingSaves = it.pendingSaves + 1) }
+        val result = saveQueue.trySend(SaveJob(file, settings, name, aspectRatio, originalFile))
+        if (result.isFailure) {
+            file.delete()
+            if (originalFile != null && originalFile != file) originalFile.delete()
+            _ui.update { it.copy(pendingSaves = (it.pendingSaves - 1).coerceAtLeast(0)) }
+            throw result.exceptionOrNull() ?: IllegalStateException("存檔佇列已關閉")
+        }
+    }
+
+    private suspend fun captureNightSequence() {
+        val s = settingsRepo.value
+        val frames = mutableListOf<File>()
+        var mergedFile: File? = null
+        var retainedOriginal: File? = null
+        try {
+            camera.setFlash(FlashSetting.OFF)
+            camera.setCaptureLock(true)
+            delay(300)
+            c.sound.playShutter(s.shutterSound, s.shutterVolume)
+            repeat(NIGHT_FRAME_COUNT) { index ->
+                _ui.update { it.copy(nightFramesRemaining = NIGHT_FRAME_COUNT - index) }
+                if (index > 0) c.sound.playTick(s.shutterVolume)
+                frames += withTimeout(CAPTURE_TIMEOUT_MS) { camera.capture() }
+            }
+            val mergeLongEdge = if (s.maxLongEdge > 0) minOf(s.maxLongEdge, NIGHT_MAX_LONG_EDGE)
+            else NIGHT_MAX_LONG_EDGE
+            val output = withContext(Dispatchers.Default) {
+                NightStackMerger.merge(frames, mergeLongEdge, app.cacheDir)
+            }
+            mergedFile = output
+            retainedOriginal = if (s.alsoSaveOriginal) frames.firstOrNull() else null
+            enqueueSave(output, s, null, captureAspectRatio(s), retainedOriginal)
+            mergedFile = null
+            postMessage("夜景完成：已合成 $NIGHT_FRAME_COUNT 張，請保持手機穩定")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "night capture failed", e)
+            postMessage("夜景拍攝失敗：${e.message}")
+        } finally {
+            withContext(NonCancellable) {
+                camera.setCaptureLock(false)
+                camera.setFlash(settingsRepo.value.flash)
+                _ui.update { it.copy(nightFramesRemaining = 0) }
+            }
+            mergedFile?.delete()
+            frames.filterNot { it == retainedOriginal }.forEach { it.delete() }
+        }
+    }
+
+    private suspend fun captureManualExposure() {
+        val s = settingsRepo.value
+        val info = camInfo.value
+        if (!info.manualSensorSupported) {
+            postMessage("此鏡頭不支援手動曝光")
+            return
+        }
+        if (info.minExposureTimeNs > 1_000_000_000L || info.maxExposureTimeNs < 1_000_000_000L) {
+            postMessage("此鏡頭不支援 1 秒以上的手動曝光")
+            return
+        }
+        val requestedNs = s.longExposureSec.coerceIn(1, 30) * 1_000_000_000L
+        val exposureNs = requestedNs.coerceIn(info.minExposureTimeNs, info.maxExposureTimeNs)
+        val exposureMs = (exposureNs + 999_999L) / 1_000_000L
+        var progressJob: Job? = null
+        try {
+            camera.setFlash(FlashSetting.OFF)
+            camera.setManualExposure(exposureNs, s.longExposureIso)
+            c.sound.playShutter(s.shutterSound, s.shutterVolume)
+            val deadline = SystemClock.elapsedRealtime() + exposureMs
+            progressJob = viewModelScope.launch {
+                while (isActive) {
+                    val remaining = ((deadline - SystemClock.elapsedRealtime() + 999L) / 1000L)
+                        .coerceAtLeast(0L).toInt()
+                    _ui.update { it.copy(longExposureRemainingSeconds = remaining) }
+                    if (remaining == 0) break
+                    delay(200)
+                }
+            }
+            val tmp = withTimeout(exposureMs + LONG_EXPOSURE_TIMEOUT_MARGIN_MS) { camera.capture() }
+            enqueueSave(tmp, s, null, captureAspectRatio(s))
+            postMessage("長曝光完成")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "long exposure failed", e)
+            postMessage("長曝光失敗：${e.message}")
+        } finally {
+            progressJob?.cancel()
+            withContext(NonCancellable) {
+                try {
+                    camera.clearManualExposure()
+                } catch (e: Exception) {
+                    Log.e(TAG, "failed to restore auto exposure", e)
+                    postMessage("無法恢復自動曝光")
+                }
+                camera.setFlash(settingsRepo.value.flash)
+                _ui.update { it.copy(longExposureRemainingSeconds = 0) }
+            }
         }
     }
 
@@ -481,7 +620,9 @@ class CameraViewModel(private val app: App) : ViewModel() {
             VolumeKeyAction.OFF -> false
             VolumeKeyAction.ZOOM -> { zoomBy(if (up) 1.08f else 0.93f); true }
             VolumeKeyAction.SHUTTER -> {
-                if (repeat == 0) { if (s.burst) startBurst() else onShutter() }
+                if (repeat == 0) {
+                    if (s.burst && _ui.value.mode == CameraMode.PHOTO) startBurst() else onShutter()
+                }
                 true
             }
         }
@@ -491,7 +632,7 @@ class CameraViewModel(private val app: App) : ViewModel() {
         if (inSettings) return false
         val s = settingsRepo.value
         if (s.volumeKey == VolumeKeyAction.OFF) return false
-        if (s.volumeKey == VolumeKeyAction.SHUTTER && s.burst) stopBurst()
+        if (s.volumeKey == VolumeKeyAction.SHUTTER && s.burst && _ui.value.mode == CameraMode.PHOTO) stopBurst()
         return true
     }
 
@@ -507,7 +648,8 @@ class CameraViewModel(private val app: App) : ViewModel() {
             val notices = mutableListOf<String>()
             if (s.alsoSaveOriginal) {
                 try {
-                    val original = c.saver.save(tmp.readBytes(), "${name}_orig.jpg", s.saveTreeUri)
+                    val originalFile = job.originalFile ?: tmp
+                    val original = c.saver.save(originalFile.readBytes(), "${name}_orig.jpg", s.saveTreeUri)
                     if (original.usedFallback) notices += "原圖已改存至 Pictures/LiteCam"
                 } catch (e: Exception) {
                     Log.e(TAG, "original photo save failed", e)
@@ -538,6 +680,7 @@ class CameraViewModel(private val app: App) : ViewModel() {
             if (notices.isNotEmpty()) postMessage(notices.distinct().joinToString("；"))
         } finally {
             tmp.delete()
+            job.originalFile?.takeIf { it != tmp }?.delete()
         }
     }
 
@@ -600,6 +743,9 @@ class CameraViewModel(private val app: App) : ViewModel() {
         private const val MAX_BURST = 30
         private const val MAX_PENDING_SAVES = 4
         private const val CAPTURE_TIMEOUT_MS = 10_000L
+        private const val LONG_EXPOSURE_TIMEOUT_MARGIN_MS = 15_000L
+        private const val NIGHT_FRAME_COUNT = 3
+        private const val NIGHT_MAX_LONG_EDGE = 1280
 
         val Factory = viewModelFactory {
             initializer { CameraViewModel(this[APPLICATION_KEY] as App) }
