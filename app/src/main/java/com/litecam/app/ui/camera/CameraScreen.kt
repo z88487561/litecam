@@ -1,0 +1,632 @@
+package com.litecam.app.ui.camera
+
+import android.graphics.Bitmap
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.Paint
+import android.util.Rational
+import android.view.View
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.view.PreviewView
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AspectRatio
+import androidx.compose.material.icons.rounded.BurstMode
+import androidx.compose.material.icons.rounded.Cameraswitch
+import androidx.compose.material.icons.rounded.FlashAuto
+import androidx.compose.material.icons.rounded.FlashOff
+import androidx.compose.material.icons.rounded.FlashOn
+import androidx.compose.material.icons.rounded.FlashlightOn
+import androidx.compose.material.icons.rounded.GridOff
+import androidx.compose.material.icons.rounded.GridOn
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Straighten
+import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.TimerOff
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.WbSunny
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Observer
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.litecam.app.camera.AspectMode
+import com.litecam.app.camera.FlashSetting
+import com.litecam.app.camera.LensManager
+import com.litecam.app.filter.Filters
+import com.litecam.app.settings.CameraSettings
+import com.litecam.app.settings.GridMode
+import kotlinx.coroutines.delay
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+private val RecordRed = Color(0xFFEA4335)
+
+@Composable
+fun CameraScreen(
+    vm: CameraViewModel,
+    onOpenSettings: () -> Unit,
+    onOpenGallery: () -> Unit,
+) {
+    val context = LocalContext.current
+    val activity = context as ComponentActivity
+    val s by vm.settings.collectAsStateWithLifecycle()
+    val info by vm.camInfo.collectAsStateWithLifecycle()
+    val ui by vm.ui.collectAsStateWithLifecycle()
+    val level by vm.level.collectAsStateWithLifecycle()
+
+    // 預覽一律用 TextureView（COMPATIBLE）：開關濾鏡只是改色彩參數，不必重建預覽或重新綁定相機。
+    val previewView = remember {
+        PreviewView(context).apply {
+            scaleType = PreviewView.ScaleType.FILL_CENTER
+            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+        }
+    }
+    // GPU（LUT）管線：用過一次後保持掛著，之後在 LUT／無 LUT 間切換不必重新綁定
+    val useLutKey = s.lutId != null || ui.lutEffectAttached
+
+    // 內建濾鏡（ColorMatrix）：用過一次後圖層保持掛著，只換顏色參數
+    var layerReady by remember { mutableStateOf(false) }
+    LaunchedEffect(previewView, s.filterId, s.filterStrength) {
+        val cm = s.filterId?.let { Filters.colorMatrix(it, s.filterStrength) }
+        if (cm != null) {
+            layerReady = true
+            previewView.setLayerType(View.LAYER_TYPE_HARDWARE, Paint().apply { colorFilter = ColorMatrixColorFilter(cm) })
+        } else if (layerReady) {
+            previewView.setLayerType(View.LAYER_TYPE_HARDWARE, Paint())
+        } else {
+            previewView.setLayerType(View.LAYER_TYPE_NONE, null)
+        }
+    }
+
+    var showQuick by remember { mutableStateOf(false) }
+    var showFilters by remember { mutableStateOf(false) }
+    var showLut by remember { mutableStateOf(false) }
+    var showLutManager by remember { mutableStateOf(false) }
+    var showTlPanel by remember { mutableStateOf(true) }
+    var blackout by remember { mutableStateOf(false) }
+
+    // 縮時進行中：保持螢幕開啟
+    val hostView = LocalView.current
+    DisposableEffect(ui.tl.running) {
+        hostView.keepScreenOn = ui.tl.running
+        onDispose { hostView.keepScreenOn = false }
+    }
+    LaunchedEffect(ui.tl.running) { if (!ui.tl.running) blackout = false }
+    // 「黑屏省電」：OLED 顯示黑色並把亮度壓到最低
+    DisposableEffect(blackout) {
+        val lp = activity.window.attributes
+        lp.screenBrightness = if (blackout) 0.01f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        activity.window.attributes = lp
+        onDispose {
+            val l2 = activity.window.attributes
+            l2.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            activity.window.attributes = l2
+        }
+    }
+    val lutPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.importLut(uri)
+    }
+
+    // 第一幀出現 → 通知 ViewModel（收起 splash、背景暖機）
+    DisposableEffect(previewView) {
+        val obs = Observer<PreviewView.StreamState> { st ->
+            if (st == PreviewView.StreamState.STREAMING) vm.onPreviewStreaming()
+        }
+        previewView.previewStreamState.observe(activity, obs)
+        onDispose { previewView.previewStreamState.removeObserver(obs) }
+    }
+
+    var focusPoint by remember { mutableStateOf<Offset?>(null) }
+    var focusTick by remember { mutableStateOf(0) }
+    LaunchedEffect(focusTick) { if (focusTick > 0) { delay(1200); focusPoint = null } }
+    LaunchedEffect(ui.message) { if (ui.message != null) { delay(2200); vm.clearMessage() } }
+
+    BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
+        val fullRatio = remember(constraints.maxWidth, constraints.maxHeight) {
+            Rational(constraints.maxWidth.coerceAtLeast(1), constraints.maxHeight.coerceAtLeast(1))
+        }
+
+        LaunchedEffect(fullRatio) { vm.setFullAspectRatio(fullRatio) }
+
+        // 比例改變只裁切預覽與成品，不重新綁定相機。
+        LaunchedEffect(
+            s.useFrontCamera, s.maxLongEdge, s.alsoSaveOriginal, previewView, useLutKey, ui.rebindTick
+        ) { vm.bind(activity, previewView, fullRatio) }
+
+        val full = s.aspect == AspectMode.FULL
+
+        // ---------- 預覽 ----------
+        val previewModifier = if (full) Modifier.fillMaxSize()
+        else Modifier.statusBarsPadding().padding(top = 56.dp, start = 8.dp, end = 8.dp).fillMaxWidth()
+            .aspectRatio(s.aspect.num.toFloat() / s.aspect.den)
+
+        Box(previewModifier.clip(RectangleShape).background(Color.Black)) {
+            key(previewView) { AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize()) }
+
+            GridOverlay(s.grid, Modifier.fillMaxSize())
+            if (s.levelEnabled) LevelOverlay(level, Modifier.fillMaxSize())
+
+            // 手勢：點擊對焦、雙指縮放
+            Box(
+                Modifier.fillMaxSize()
+                    .pointerInput(Unit) {
+                        detectTapGestures(onTap = { off ->
+                            showQuick = false
+                            focusPoint = off; focusTick++
+                            vm.focusAt(off.x, off.y)
+                        })
+                    }
+                    .pointerInput(Unit) {
+                        detectTransformGestures { _, _, zoom, _ -> if (zoom != 1f) vm.zoomBy(zoom) }
+                    }
+            )
+
+            focusPoint?.let { FocusRing(it) }
+
+            if (ui.countdown > 0) {
+                Text(
+                    "${ui.countdown}", color = Color.White, fontSize = 96.sp,
+                    modifier = Modifier.align(Alignment.Center)
+                )
+            }
+            // 輸出設定（左上角小標籤）
+            val sizeLabel = buildString {
+                if (s.alsoSaveOriginal) append("原圖+")
+                append(if (s.targetSizeKb > 0) "≤${s.targetSizeKb}KB" else "不限大小")
+                if (s.maxLongEdge > 0) append("・${s.maxLongEdge}px")
+                if (ui.pendingSaves > 0) append("・處理中 ${ui.pendingSaves}")
+            }
+            Text(
+                sizeLabel, color = Color.White, fontSize = 11.sp,
+                modifier = Modifier.align(Alignment.TopStart).padding(10.dp)
+                    .clip(RoundedCornerShape(50)).background(Scrim).padding(horizontal = 10.dp, vertical = 5.dp)
+            )
+
+            // 縮放按鈕（浮在取景框下方中央）
+            ZoomPill(vm, Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp))
+        }
+
+        // ---------- 頂部列：閃光燈｜快速設定｜設定 ----------
+        Row(
+            Modifier.align(Alignment.TopCenter).statusBarsPadding().fillMaxWidth().height(56.dp).padding(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (info.hasFlash && !s.useFrontCamera) {
+                CircleIconButton(flashIcon(s.flash), "閃光燈", active = s.flash != FlashSetting.OFF) { vm.cycleFlash() }
+            } else {
+                Spacer(Modifier.size(44.dp))
+            }
+            CircleIconButton(
+                if (showQuick) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                "快速設定", active = showQuick,
+            ) { showQuick = !showQuick }
+            CircleIconButton(Icons.Rounded.Settings, "設定") { onOpenSettings() }
+        }
+
+        // ---------- 快速設定面板 ----------
+        AnimatedVisibility(
+            visible = showQuick,
+            modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding()
+                .padding(top = 60.dp, start = 12.dp, end = 12.dp),
+        ) {
+            QuickPanel(
+                s = s,
+                hasFlash = info.hasFlash && !s.useFrontCamera,
+                vm = vm,
+                onFilters = { showFilters = !showFilters; showLut = false; showQuick = false },
+                onLut = { showLut = !showLut; showFilters = false; showQuick = false },
+            )
+        }
+
+        ui.message?.let {
+            Text(
+                it, color = Color.White, fontSize = 14.sp,
+                modifier = Modifier.align(Alignment.Center)
+                    .clip(RoundedCornerShape(12.dp)).background(Color(0xCC000000)).padding(16.dp)
+            )
+        }
+
+        if (showLutManager) {
+            LutManagerDialog(
+                luts = ui.lutNames,
+                onRename = { id, name -> vm.renameLut(id, name) },
+                onDelete = { vm.deleteLut(it) },
+                onDismiss = { showLutManager = false },
+            )
+        }
+
+        // ---------- 底部：曝光／面板／模式列／快門列 ----------
+        val gradient = if (full)
+            Modifier.background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xAA000000))))
+        else Modifier
+        Column(
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth().then(gradient)
+                .navigationBarsPadding().padding(bottom = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            // 曝光滑桿（點擊對焦後短暫出現）
+            if (ui.showExposure && info.evMax > info.evMin) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 28.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Rounded.WbSunny, contentDescription = "曝光", tint = Color.White, modifier = Modifier.size(20.dp))
+                    Slider(
+                        value = info.evIndex.toFloat(),
+                        onValueChange = { vm.setExposure(it.roundToInt()) },
+                        valueRange = info.evMin.toFloat()..info.evMax.toFloat(),
+                        steps = (info.evMax - info.evMin - 1).coerceAtLeast(0),
+                        colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Color.White),
+                        modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                    )
+                    Text("%+.1f".format(info.evIndex * info.evStep), color = Color.White, fontSize = 12.sp)
+                }
+            }
+
+            if (showFilters) {
+                PanelCard {
+                    FilterPanel(
+                        s = s,
+                        onScene = { vm.setScene(it) },
+                        onFilter = { vm.setFilter(it) },
+                        onStrength = { vm.setFilterStrength(it) },
+                    )
+                }
+            }
+            if (showLut) {
+                PanelCard {
+                    LutPanel(
+                        s = s,
+                        luts = ui.lutNames,
+                        onSelect = { vm.setLut(it) },
+                        onStrength = { vm.setLutStrength(it) },
+                        onImport = { lutPicker.launch(arrayOf("*/*")) },
+                        onManage = { showLutManager = true },
+                    )
+                }
+            }
+
+            // 縮時模式：設定摘要（點開展開）／進行中狀態列
+            if (ui.mode == CameraMode.TIMELAPSE) {
+                if (ui.tl.running) {
+                    TimelapseStatus(ui.tl, onStop = { vm.stopTimelapse() }, onBlack = { blackout = true })
+                } else {
+                    TimelapseSummary(s, showTlPanel) { showTlPanel = !showTlPanel }
+                    if (showTlPanel) {
+                        PanelCard { TimelapsePanel(s = s, onUpdate = { vm.update(it) }) }
+                    }
+                }
+            }
+
+            ModeCarousel(ui.mode, enabled = !ui.tl.running) { vm.setMode(it) }
+
+            // 縮圖｜快門｜翻轉（左手模式會左右鏡射）
+            CompositionLocalProvider(
+                LocalLayoutDirection provides if (s.leftHanded) LayoutDirection.Rtl else LayoutDirection.Ltr
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 28.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Thumbnail(ui.thumb) { onOpenGallery() }
+                    ShutterButton(
+                        mode = ui.mode,
+                        running = ui.tl.running,
+                        burst = s.burst && ui.mode == CameraMode.PHOTO,
+                        onTap = { vm.onShutter() },
+                        onBurstStart = { vm.startBurst() },
+                        onBurstStop = { vm.stopBurst() },
+                    )
+                    CircleIconButton(Icons.Rounded.Cameraswitch, "切換鏡頭", size = 56.dp) { vm.toggleCamera() }
+                }
+            }
+        }
+
+        // 黑屏省電（縮時中）：點一下喚醒
+        if (blackout && ui.tl.running) {
+            Box(
+                Modifier.fillMaxSize().background(Color.Black)
+                    .pointerInput(Unit) { detectTapGestures { blackout = false } },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    "縮時中  ${ui.tl.taken}" + (if (ui.tl.total > 0) " / ${ui.tl.total}" else "") + " 張\n點一下螢幕喚醒",
+                    color = Color(0x55FFFFFF), fontSize = 12.sp, textAlign = TextAlign.Center,
+                )
+            }
+        }
+    }
+}
+
+// ======================= 元件 =======================
+
+private fun flashIcon(f: FlashSetting) = when (f) {
+    FlashSetting.OFF -> Icons.Rounded.FlashOff
+    FlashSetting.AUTO -> Icons.Rounded.FlashAuto
+    FlashSetting.ON -> Icons.Rounded.FlashOn
+    FlashSetting.TORCH -> Icons.Rounded.FlashlightOn
+}
+
+private fun flashText(f: FlashSetting) = when (f) {
+    FlashSetting.OFF -> "閃光燈關"
+    FlashSetting.AUTO -> "自動"
+    FlashSetting.ON -> "閃光燈開"
+    FlashSetting.TORCH -> "常亮"
+}
+
+@Composable
+private fun QuickPanel(
+    s: CameraSettings,
+    hasFlash: Boolean,
+    vm: CameraViewModel,
+    onFilters: () -> Unit,
+    onLut: () -> Unit,
+) {
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Scrim).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(Modifier.fillMaxWidth()) {
+            val m = Modifier.weight(1f)
+            if (hasFlash) QuickTile(flashIcon(s.flash), flashText(s.flash), s.flash != FlashSetting.OFF, m) { vm.cycleFlash() }
+            else Spacer(m)
+            QuickTile(
+                if (s.timerSec == 0) Icons.Rounded.TimerOff else Icons.Rounded.Timer,
+                if (s.timerSec == 0) "倒數關" else "${s.timerSec} 秒倒數", s.timerSec > 0, m
+            ) { vm.cycleTimer() }
+            QuickTile(Icons.Rounded.AspectRatio, s.aspect.label, false, m) { vm.cycleAspect() }
+            QuickTile(Icons.Rounded.BurstMode, "連拍", s.burst, m) { vm.toggleBurst() }
+        }
+        Row(Modifier.fillMaxWidth()) {
+            val m = Modifier.weight(1f)
+            QuickTile(
+                if (s.grid == GridMode.OFF) Icons.Rounded.GridOff else Icons.Rounded.GridOn,
+                if (s.grid == GridMode.OFF) "輔助線" else s.grid.label, s.grid != GridMode.OFF, m
+            ) {
+                val all = GridMode.values()
+                vm.update { it.copy(grid = all[(it.grid.ordinal + 1) % all.size]) }
+            }
+            QuickTile(Icons.Rounded.Straighten, "水平儀", s.levelEnabled, m) {
+                vm.update { it.copy(levelEnabled = !it.levelEnabled) }
+            }
+            QuickTile(Icons.Rounded.Palette, if (s.filterId == null) "濾鏡" else Filters.label(s.filterId), s.filterId != null, m) { onFilters() }
+            QuickTile(Icons.Rounded.Tune, if (s.lutId == null) "LUT" else Filters.label(s.lutId), s.lutId != null, m) { onLut() }
+        }
+    }
+}
+
+@Composable
+private fun PanelCard(content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 8.dp)
+            .clip(RoundedCornerShape(20.dp)).background(Scrim).padding(vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        content = content,
+    )
+}
+
+/** 取景框下方的縮放按鈕：目前倍率那顆放大並顯示「×」，其餘只顯示數字（仿 Google 相機）。 */
+@Composable
+private fun ZoomPill(vm: CameraViewModel, modifier: Modifier) {
+    val info by vm.camInfo.collectAsStateWithLifecycle()
+    val s by vm.settings.collectAsStateWithLifecycle()
+    if (s.useFrontCamera) return
+
+    // 倍率按鈕 = 邏輯鏡頭的縮放倍率；拉到對應值，系統會自己切到該顆實體鏡頭
+    val presets: List<Float> = run {
+        val optical = info.lenses.map { it.zoomHint }
+        val base = if (optical.size >= 2) optical else listOf(1f, 2f, 5f)
+        base.map { if (it < 1f) info.minZoom.coerceAtMost(1f) else it }
+            .filter { it >= info.minZoom - 0.01f && it <= info.maxZoom + 0.01f }
+            .distinct()
+    }
+    if (presets.isEmpty()) return
+    val anyActive = presets.any { abs(info.zoomRatio - it) < 0.08f }
+
+    Row(
+        modifier.clip(RoundedCornerShape(50)).background(Scrim).padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        presets.forEach { z ->
+            val active = abs(info.zoomRatio - z) < 0.08f
+            Box(
+                Modifier.size(if (active) 42.dp else 36.dp).clip(CircleShape)
+                    .background(if (active) Accent else Color.Transparent)
+                    .clickable { vm.setZoom(z) },
+                contentAlignment = Alignment.Center,
+            ) {
+                val label = LensManager.formatZoom(z)
+                Text(
+                    if (active) label else label.removeSuffix("×"),
+                    color = if (active) OnAccent else Color.White,
+                    fontSize = 12.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                )
+            }
+        }
+        if (!anyActive) {
+            Box(
+                Modifier.height(42.dp).clip(RoundedCornerShape(50)).background(Accent).padding(horizontal = 12.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("%.1f×".format(info.zoomRatio), color = OnAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+/** 模式列：目前的模式以淡藍色膠囊標示（之後可加入人像、文件、證件照…）。 */
+@Composable
+private fun ModeCarousel(mode: CameraMode, enabled: Boolean, onSelect: (CameraMode) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        CameraMode.values().forEach { m ->
+            val sel = m == mode
+            Text(
+                m.label,
+                color = if (sel) OnAccent else Color(0xCCFFFFFF),
+                fontSize = 14.sp,
+                fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
+                modifier = Modifier.padding(horizontal = 4.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(if (sel) Accent else Color.Transparent)
+                    .clickable(enabled = enabled) { onSelect(m) }
+                    .padding(horizontal = 18.dp, vertical = 8.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun Thumbnail(bitmap: Bitmap?, onClick: () -> Unit) {
+    Box(
+        Modifier.size(56.dp).clip(CircleShape).background(Color(0x44FFFFFF))
+            .border(2.dp, Color.White, CircleShape).clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap.asImageBitmap(), contentDescription = "相簿",
+                contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Icon(Icons.Rounded.PhotoLibrary, contentDescription = "相簿", tint = Color.White, modifier = Modifier.size(24.dp))
+        }
+    }
+}
+
+@Composable
+private fun ShutterButton(
+    mode: CameraMode,
+    running: Boolean,
+    burst: Boolean,
+    onTap: () -> Unit,
+    onBurstStart: () -> Unit,
+    onBurstStop: () -> Unit,
+) {
+    var pressed by remember { mutableStateOf(false) }
+    val haptic = LocalHapticFeedback.current
+    Canvas(
+        Modifier.size(84.dp).pointerInput(burst, mode) {
+            detectTapGestures(
+                onTap = {
+                    if (!burst) {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onTap()
+                    }
+                },
+                onPress = {
+                    try {
+                        pressed = true
+                        if (burst) {
+                            onBurstStart()
+                            try {
+                                tryAwaitRelease()
+                            } finally {
+                                onBurstStop()
+                            }
+                        } else {
+                            tryAwaitRelease()
+                        }
+                    } finally {
+                        pressed = false
+                    }
+                }
+            )
+        }
+    ) {
+        val r = size.minDimension / 2
+        drawCircle(Color.White, radius = r - 2.dp.toPx(), style = Stroke(width = 4.dp.toPx()))
+        if (mode == CameraMode.TIMELAPSE && running) {
+            val side = r * 0.9f
+            drawRoundRect(
+                RecordRed,
+                topLeft = Offset(center.x - side / 2, center.y - side / 2),
+                size = Size(side, side),
+                cornerRadius = CornerRadius(8.dp.toPx()),
+            )
+        } else {
+            val inner = (r - 10.dp.toPx()) * if (pressed) 0.86f else 1f
+            drawCircle(
+                when {
+                    burst -> Accent
+                    mode == CameraMode.TIMELAPSE -> RecordRed
+                    else -> Color.White
+                },
+                radius = inner,
+            )
+        }
+    }
+}
