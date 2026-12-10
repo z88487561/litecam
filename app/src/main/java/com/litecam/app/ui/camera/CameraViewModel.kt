@@ -31,6 +31,7 @@ import com.litecam.app.util.ImageLoader
 import com.litecam.app.filter.ScenePresets
 import com.litecam.app.settings.SceneMode
 import com.litecam.app.settings.CameraSettings
+import com.litecam.app.settings.TimelapseLimit
 import com.litecam.app.settings.VolumeKeyAction
 import com.litecam.app.sensor.LevelState
 import kotlinx.coroutines.CancellationException
@@ -60,6 +61,15 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 
+/** 間隔攝影狀態。total=0 表示不限張數。 */
+data class TimelapseState(
+    val running: Boolean = false,
+    val taken: Int = 0,
+    val total: Int = 0,
+    val elapsedMs: Long = 0,
+    val nextInMs: Long = 0,
+)
+
 data class CameraUiState(
     val previewReady: Boolean = false,
     val countdown: Int = 0,
@@ -72,6 +82,7 @@ data class CameraUiState(
     val rebindTick: Int = 0,
     /** 本次使用期間用過 LUT：GPU 管線保持掛著，之後在 LUT／無 LUT 間切換就不必重新綁定（避免閃一下）。 */
     val lutEffectAttached: Boolean = false,
+    val tl: TimelapseState = TimelapseState(),
 )
 
 class CameraViewModel(private val app: App) : ViewModel() {
@@ -88,7 +99,10 @@ class CameraViewModel(private val app: App) : ViewModel() {
     val level: StateFlow<LevelState> = c.level.flow()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(2000), LevelState())
 
-    private val saveQueue = Channel<Pair<File, CameraSettings>>(Channel.UNLIMITED)
+    private class SaveJob(val file: File, val settings: CameraSettings, val name: String?)
+    private val saveQueue = Channel<SaveJob>(Channel.UNLIMITED)
+    private var tlJob: Job? = null
+    @Volatile private var tlStopReason: String? = null
     private val counter = AtomicInteger(0)
     private var countdownJob: Job? = null
     private val captureMutex = Mutex()          // 一次只讓一張照片在拍攝中，其餘排隊
@@ -117,8 +131,8 @@ class CameraViewModel(private val app: App) : ViewModel() {
 
         // 存檔 worker：拍照與壓縮/寫檔分開，連拍時不會被存檔卡住
         viewModelScope.launch(Dispatchers.IO) {
-            for ((tmp, snap) in saveQueue) {
-                runCatching { saveOne(tmp, snap) }.onFailure {
+            for (job in saveQueue) {
+                runCatching { saveOne(job) }.onFailure {
                     Log.e(TAG, "save failed", it)
                     postMessage("存檔失敗：${it.message}")
                 }
@@ -135,7 +149,7 @@ class CameraViewModel(private val app: App) : ViewModel() {
         viewModelScope.launch(Dispatchers.Default) {
             c.sound.warmUp()
             camera.refreshLenses()
-            settingsRepo.lastPhotoUri?.let { loadThumb(Uri.parse(it)) }
+            refreshThumbSuspend()
         }
     }
 
@@ -156,6 +170,8 @@ class CameraViewModel(private val app: App) : ViewModel() {
                     useLutEffect = s.lutId != null || _ui.value.lutEffectAttached,
                 )
             )
+            // 縮時中若相機被重新綁定（例如自救），重新套用鎖定
+            if (_ui.value.tl.running && s.tlLockParams) camera.setCaptureLock(true)
         } catch (e: Exception) {
             Log.e(TAG, "bind failed", e)
             postMessage("相機啟動失敗")
@@ -269,6 +285,7 @@ class CameraViewModel(private val app: App) : ViewModel() {
 
     // ---------- 拍照 ----------
     fun onShutter() {
+        if (_ui.value.tl.running) return          // 縮時進行中：快門鍵不動作（避免誤觸）
         // 只有「倒數中」再按一次才是取消；拍攝中的照片不會被取消
         if (countdownJob?.isActive == true) {
             countdownJob?.cancel()
@@ -294,6 +311,7 @@ class CameraViewModel(private val app: App) : ViewModel() {
     }
 
     fun startBurst() {
+        if (_ui.value.tl.running) return
         if (burstJob?.isActive == true) return
         burstJob = viewModelScope.launch {
             var n = 0
@@ -310,18 +328,21 @@ class CameraViewModel(private val app: App) : ViewModel() {
 
     fun stopBurst() { burstJob?.cancel() }
 
-    private suspend fun captureOnce() {
+    /** 拍一張並丟進存檔佇列。回傳是否成功。name 不為 null 時使用該檔名（縮時用）；silent = 不播快門聲。 */
+    private suspend fun captureOnce(name: String? = null, silent: Boolean = false): Boolean {
         val s = settingsRepo.value
-        c.sound.playShutter(s.shutterSound, s.shutterVolume)
+        if (!silent) c.sound.playShutter(s.shutterSound, s.shutterVolume)
         try {
             val tmp = withTimeout(CAPTURE_TIMEOUT_MS) { camera.capture() }
             consecutiveFailures = 0
             _ui.update { it.copy(pendingSaves = it.pendingSaves + 1) }
-            saveQueue.trySend(tmp to s)
+            saveQueue.trySend(SaveJob(tmp, s, name))
+            return true
         } catch (e: TimeoutCancellationException) {
             Log.e(TAG, "capture timeout", e)
             postMessage("拍攝逾時，已重新啟動相機")
             recoverCamera()
+            return false
         } catch (e: CancellationException) {
             throw e                                   // 取消不是失敗，不要顯示「拍攝失敗」
         } catch (e: Exception) {
@@ -329,6 +350,83 @@ class CameraViewModel(private val app: App) : ViewModel() {
             val code = (e as? ImageCaptureException)?.imageCaptureError
             postMessage("拍攝失敗" + (code?.let { "（代碼 $it）" } ?: ""))
             if (++consecutiveFailures >= 2) { consecutiveFailures = 0; recoverCamera() }
+            return false
+        }
+    }
+
+    // ---------- 間隔攝影（縮時）----------
+    fun startTimelapse() {
+        if (tlJob?.isActive == true) return
+        countdownJob?.cancel(); burstJob?.cancel()
+        val s = settingsRepo.value
+        val intervalMs = s.tlIntervalSec.coerceAtLeast(1) * 1000L
+        val maxDurationMs = if (s.tlLimit == TimelapseLimit.DURATION) s.tlDurationMin * 60_000L else 0L
+        val maxCount = when (s.tlLimit) {
+            TimelapseLimit.COUNT -> s.tlCount
+            TimelapseLimit.DURATION -> (maxDurationMs / intervalMs).toInt() + 1
+            TimelapseLimit.NONE -> 0
+        }
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+
+        tlJob = viewModelScope.launch {
+            val t0 = SystemClock.elapsedRealtime()
+            _ui.update { it.copy(tl = TimelapseState(running = true, total = maxCount)) }
+            camera.setFlash(FlashSetting.OFF)                 // 閃光燈會讓每張亮度不一致
+            if (s.tlLockParams) camera.setCaptureLock(true)
+
+            var n = 0
+            var fails = 0
+            var reason = ""
+            try {
+                while (isActive) {
+                    if (maxCount > 0 && n >= maxCount) { reason = "已達張數上限"; break }
+                    // 以開始時間為基準排程（不會因為單張耗時而越拍越慢）
+                    val due = t0 + n * intervalMs
+                    while (isActive) {
+                        val now = SystemClock.elapsedRealtime()
+                        val remaining = due - now
+                        _ui.update { it.copy(tl = it.tl.copy(elapsedMs = now - t0, nextInMs = remaining.coerceAtLeast(0))) }
+                        if (remaining <= 0) break
+                        delay(minOf(remaining, 500L))
+                    }
+                    if (!isActive) break
+                    if (maxDurationMs > 0 && SystemClock.elapsedRealtime() - t0 > maxDurationMs) { reason = "已達時間上限"; break }
+                    // 存檔處理跟不上時稍等
+                    while (isActive && _ui.value.pendingSaves >= MAX_PENDING_SAVES) delay(100)
+                    if (!isActive) break
+
+                    val ok = withContext(NonCancellable) {
+                        captureMutex.withLock {
+                            captureOnce(name = "TL_${stamp}_${"%04d".format(n + 1)}", silent = true)
+                        }
+                    }
+                    if (ok) {
+                        n++; fails = 0
+                        _ui.update { it.copy(tl = it.tl.copy(taken = n)) }
+                    } else if (++fails >= 5) {
+                        reason = "連續拍攝失敗"; break
+                    }
+                }
+            } finally {
+                withContext(NonCancellable) {
+                    camera.setCaptureLock(false)
+                    camera.setFlash(settingsRepo.value.flash)
+                    _ui.update { it.copy(tl = TimelapseState()) }
+                }
+                val why = tlStopReason ?: reason
+                tlStopReason = null
+                postMessage("縮時結束：共 $n 張" + if (why.isNotEmpty()) "（$why）" else "")
+            }
+        }
+    }
+
+    fun stopTimelapse() { tlJob?.cancel() }
+
+    /** App 離開前景（相機會被系統停掉）：停止縮時。 */
+    fun onAppStopped() {
+        if (_ui.value.tl.running) {
+            tlStopReason = "App 離開前景"
+            tlJob?.cancel()
         }
     }
 
@@ -341,6 +439,7 @@ class CameraViewModel(private val app: App) : ViewModel() {
     /** 回傳 true 表示已處理（Activity 要吃掉按鍵，避免系統音量條跳出）。 */
     fun onVolumeKeyDown(up: Boolean, repeat: Int): Boolean {
         if (inSettings) return false
+        if (_ui.value.tl.running) return true     // 縮時中吃掉音量鍵，避免誤觸
         val s = settingsRepo.value
         return when (s.volumeKey) {
             VolumeKeyAction.OFF -> false
@@ -361,9 +460,13 @@ class CameraViewModel(private val app: App) : ViewModel() {
     }
 
     // ---------- 存檔 ----------
-    private suspend fun saveOne(tmp: File, s: CameraSettings) {
-        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        val name = "LC_${stamp}_${"%03d".format(counter.incrementAndGet() % 1000)}"
+    private suspend fun saveOne(job: SaveJob) {
+        val tmp = job.file
+        val s = job.settings
+        val name = job.name ?: run {
+            val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+            "LC_${stamp}_${"%03d".format(counter.incrementAndGet() % 1000)}"
+        }
         try {
             if (s.alsoSaveOriginal) {
                 c.saver.save(tmp.readBytes(), "${name}_orig.jpg", s.saveTreeUri)
@@ -394,6 +497,24 @@ class CameraViewModel(private val app: App) : ViewModel() {
 
     // ---------- 縮圖 / 相簿 ----------
     fun lastPhotoUri(): Uri? = settingsRepo.lastPhotoUri?.let(Uri::parse)
+
+    /** 回到前景時呼叫：縮圖指向的照片若已被刪除（例如在系統相簿），改成最新的一張或清空。 */
+    fun refreshThumb() { viewModelScope.launch { refreshThumbSuspend() } }
+
+    private suspend fun refreshThumbSuspend() = withContext(Dispatchers.IO) {
+        val last = settingsRepo.lastPhotoUri?.let(Uri::parse)
+        if (last != null && uriExists(last)) {
+            if (_ui.value.thumb == null) loadThumb(last)
+            return@withContext
+        }
+        val next = c.gallery.list(settingsRepo.value.saveTreeUri).firstOrNull()
+        settingsRepo.lastPhotoUri = next?.uri?.toString()
+        if (next != null) loadThumb(next.uri) else _ui.update { it.copy(thumb = null) }
+    }
+
+    private fun uriExists(uri: Uri): Boolean = runCatching {
+        app.contentResolver.openAssetFileDescriptor(uri, "r")?.use { true } ?: false
+    }.getOrDefault(false)
 
     private suspend fun loadThumb(uri: Uri) = withContext(Dispatchers.IO) {
         // 依 EXIF 轉正：未經處理的原檔（沒濾鏡／LUT／鏡像）靠 EXIF 記錄方向，直接解碼會轉 90 度或左右相反

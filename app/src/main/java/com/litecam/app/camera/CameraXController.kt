@@ -1,11 +1,14 @@
 package com.litecam.app.camera
 
 import android.content.Context
+import android.hardware.camera2.CaptureRequest
 import android.util.Log
 import android.util.Rational
 import android.util.Size
 import android.view.OrientationEventListener
 import android.view.Surface
+import androidx.camera.camera2.interop.Camera2CameraControl
+import androidx.camera.camera2.interop.CaptureRequestOptions
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
@@ -215,6 +218,23 @@ class CameraXController(
 
     override fun setLut(lut: com.litecam.app.filter.Lut3D?, strength: Float) {
         liveEffects.update(lut, strength)
+    }
+
+    override fun setCaptureLock(locked: Boolean) {
+        val cam = camera ?: return
+        val c2 = Camera2CameraControl.from(cam.cameraControl)
+        if (locked) {
+            c2.addCaptureRequestOptions(
+                CaptureRequestOptions.Builder()
+                    .setCaptureRequestOption(CaptureRequest.CONTROL_AE_LOCK, true)
+                    .setCaptureRequestOption(CaptureRequest.CONTROL_AWB_LOCK, true)
+                    // AUTO 模式只有被觸發才會對焦 → 等於把目前的對焦位置固定住
+                    .setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO)
+                    .build()
+            )
+        } else {
+            c2.clearCaptureRequestOptions()
+        }
     }
 
     override fun setExposureIndex(index: Int) {

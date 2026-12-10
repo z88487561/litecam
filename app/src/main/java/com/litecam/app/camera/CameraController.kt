@@ -20,6 +20,9 @@ interface CameraController {
     fun zoomBy(factor: Float)
     fun setExposureIndex(index: Int)
 
+    /** 鎖定／解除 曝光(AE)、白平衡(AWB)、對焦(AF)。縮時攝影用，讓每一張的參數一致。 */
+    fun setCaptureLock(locked: Boolean)
+
     /** 更新預覽的 LUT 與強度（GPU 管線已掛上時即時生效）。 */
     fun setLut(lut: com.litecam.app.filter.Lut3D?, strength: Float)
     fun focusAt(x: Float, y: Float)

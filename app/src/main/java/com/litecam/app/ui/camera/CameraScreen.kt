@@ -4,6 +4,7 @@ import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.util.Rational
 import android.view.View
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -55,7 +57,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -70,6 +76,7 @@ import com.litecam.app.filter.LutRepository
 import com.litecam.app.filter.ScenePresets
 import com.litecam.app.settings.CameraSettings
 import com.litecam.app.settings.SceneMode
+import com.litecam.app.settings.TimelapseLimit
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -114,6 +121,27 @@ fun CameraScreen(
     var showFilters by remember { mutableStateOf(false) }
     var showLut by remember { mutableStateOf(false) }
     var showLutManager by remember { mutableStateOf(false) }
+    var showTl by remember { mutableStateOf(false) }
+    var blackout by remember { mutableStateOf(false) }
+
+    // 縮時進行中：保持螢幕開啟
+    val hostView = LocalView.current
+    DisposableEffect(ui.tl.running) {
+        hostView.keepScreenOn = ui.tl.running
+        onDispose { hostView.keepScreenOn = false }
+    }
+    LaunchedEffect(ui.tl.running) { if (!ui.tl.running) blackout = false }
+    // 「黑屏省電」：OLED 顯示黑色並把亮度壓到最低
+    DisposableEffect(blackout) {
+        val lp = activity.window.attributes
+        lp.screenBrightness = if (blackout) 0.01f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        activity.window.attributes = lp
+        onDispose {
+            val l2 = activity.window.attributes
+            l2.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            activity.window.attributes = l2
+        }
+    }
     val lutPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.importLut(uri)
     }
@@ -265,6 +293,18 @@ fun CameraScreen(
                 )
             }
 
+            // 縮時：設定面板／進行中狀態列
+            if (showTl && !ui.tl.running) {
+                TimelapsePanel(
+                    s = s,
+                    onUpdate = { vm.update(it) },
+                    onStart = { showTl = false; vm.startTimelapse() },
+                )
+            }
+            if (ui.tl.running) {
+                TimelapseStatus(ui.tl, onStop = { vm.stopTimelapse() }, onBlack = { blackout = true })
+            }
+
             // 縮放／鏡頭按鈕
             ZoomRow(vm = vm, front = s.useFrontCamera)
 
@@ -280,11 +320,15 @@ fun CameraScreen(
                 Chip(
                     if (s.filterId == null) "🎨濾鏡" else "🎨${Filters.label(s.filterId)}",
                     s.filterId != null || showFilters
-                ) { showFilters = !showFilters; if (showFilters) showLut = false }
+                ) { showFilters = !showFilters; if (showFilters) { showLut = false; showTl = false } }
                 Chip(
                     if (s.lutId == null) "🎞LUT" else "🎞${Filters.label(s.lutId)}",
                     s.lutId != null || showLut
-                ) { showLut = !showLut; if (showLut) showFilters = false }
+                ) { showLut = !showLut; if (showLut) { showFilters = false; showTl = false } }
+                Chip(
+                    if (ui.tl.running) "⏲縮時中" else "⏲縮時",
+                    ui.tl.running || showTl
+                ) { showTl = !showTl; if (showTl) { showFilters = false; showLut = false } }
             }
 
             // 主要操作列：縮圖／快門／翻轉（左手模式會左右鏡射）
@@ -309,6 +353,20 @@ fun CameraScreen(
                         contentAlignment = Alignment.Center,
                     ) { Text("🔄", fontSize = 22.sp) }
                 }
+            }
+        }
+
+        // 黑屏省電（縮時中）：點一下喚醒
+        if (blackout && ui.tl.running) {
+            Box(
+                Modifier.fillMaxSize().background(Color.Black)
+                    .pointerInput(Unit) { detectTapGestures { blackout = false } },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    "縮時中  ${ui.tl.taken}" + (if (ui.tl.total > 0) " / ${ui.tl.total}" else "") + " 張\n點一下螢幕喚醒",
+                    color = Color(0x55FFFFFF), fontSize = 12.sp, textAlign = TextAlign.Center,
+                )
             }
         }
     }
@@ -510,4 +568,175 @@ private fun LutManagerDialog(
             dismissButton = { TextButton(onClick = { deleting = null }) { Text("取消") } },
         )
     }
+}
+
+// ======================= 縮時（間隔攝影）=======================
+
+private val INTERVAL_PRESETS = listOf(1, 2, 3, 5, 10, 15, 30, 60, 120, 300, 600, 1800)
+private val COUNT_PRESETS = listOf(30, 60, 100, 200, 300, 500, 1000)
+private val DURATION_PRESETS_MIN = listOf(5, 10, 30, 60, 120, 240, 480)
+
+@Composable
+private fun ScrollRow(label: String, content: @Composable RowScope.() -> Unit) {
+    Row(
+        Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, color = Accent, fontSize = 12.sp)
+        content()
+    }
+}
+
+@Composable
+private fun TimelapsePanel(
+    s: CameraSettings,
+    onUpdate: ((CameraSettings) -> CameraSettings) -> Unit,
+    onStart: () -> Unit,
+) {
+    var input by remember { mutableStateOf<String?>(null) }   // "interval" | "count" | "duration"
+    val interval = s.tlIntervalSec.coerceAtLeast(1)
+
+    val frames = when (s.tlLimit) {
+        TimelapseLimit.COUNT -> s.tlCount
+        TimelapseLimit.DURATION -> s.tlDurationMin * 60 / interval + 1
+        TimelapseLimit.NONE -> 0
+    }
+    val totalSec = when (s.tlLimit) {
+        TimelapseLimit.COUNT -> (s.tlCount - 1).coerceAtLeast(0).toLong() * interval
+        TimelapseLimit.DURATION -> s.tlDurationMin * 60L
+        TimelapseLimit.NONE -> 0L
+    }
+
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        ScrollRow("間隔") {
+            INTERVAL_PRESETS.forEach { sec ->
+                Chip(formatDuration(sec), interval == sec) { onUpdate { it.copy(tlIntervalSec = sec) } }
+            }
+            val custom = interval !in INTERVAL_PRESETS
+            Chip(if (custom) "自訂：${formatDuration(interval)}" else "自訂…", custom) { input = "interval" }
+        }
+        ScrollRow("上限") {
+            TimelapseLimit.values().forEach { l ->
+                Chip(l.label, s.tlLimit == l) { onUpdate { it.copy(tlLimit = l) } }
+            }
+        }
+        when (s.tlLimit) {
+            TimelapseLimit.COUNT -> ScrollRow("張數") {
+                COUNT_PRESETS.forEach { n -> Chip("$n", s.tlCount == n) { onUpdate { it.copy(tlCount = n) } } }
+                val custom = s.tlCount !in COUNT_PRESETS
+                Chip(if (custom) "自訂：${s.tlCount}" else "自訂…", custom) { input = "count" }
+            }
+            TimelapseLimit.DURATION -> ScrollRow("時間") {
+                DURATION_PRESETS_MIN.forEach { m ->
+                    Chip(formatDuration(m * 60), s.tlDurationMin == m) { onUpdate { it.copy(tlDurationMin = m) } }
+                }
+                val custom = s.tlDurationMin !in DURATION_PRESETS_MIN
+                Chip(if (custom) "自訂：${formatDuration(s.tlDurationMin * 60)}" else "自訂…", custom) { input = "duration" }
+            }
+            TimelapseLimit.NONE -> Unit
+        }
+
+        Text(
+            if (s.tlLimit == TimelapseLimit.NONE) "持續拍攝，直到手動停止"
+            else "預計 $frames 張・約 ${formatDuration(totalSec)}" +
+                (if (s.targetSizeKb > 0) "・約 ${frames.toLong() * s.targetSizeKb / 1024} MB" else ""),
+            color = Color.White, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 16.dp)
+        )
+        if (s.tlLockParams) {
+            Text(
+                "開始後會鎖定曝光、白平衡與對焦，並關閉閃光燈；請保持螢幕開啟（建議接上電源）",
+                color = Color(0xAAFFFFFF), fontSize = 11.sp, modifier = Modifier.padding(horizontal = 16.dp)
+            )
+        }
+        Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Chip(if (s.tlLockParams) "🔒固定參數" else "🔓固定參數", s.tlLockParams) {
+                onUpdate { it.copy(tlLockParams = !it.tlLockParams) }
+            }
+            Chip("▶ 開始縮時", true) { onStart() }
+        }
+    }
+
+    when (input) {
+        "interval" -> NumberInputDialog("拍攝間隔", "秒", interval, { v ->
+            onUpdate { it.copy(tlIntervalSec = v.coerceIn(1, 86400)) }; input = null
+        }) { input = null }
+        "count" -> NumberInputDialog("拍攝張數", "張", s.tlCount, { v ->
+            onUpdate { it.copy(tlCount = v.coerceIn(1, 100000)) }; input = null
+        }) { input = null }
+        "duration" -> NumberInputDialog("拍攝時間", "分鐘", s.tlDurationMin, { v ->
+            onUpdate { it.copy(tlDurationMin = v.coerceIn(1, 14400)) }; input = null
+        }) { input = null }
+    }
+}
+
+@Composable
+private fun NumberInputDialog(
+    title: String,
+    unit: String,
+    initial: Int,
+    onConfirm: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var text by remember { mutableStateOf(initial.toString()) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it.filter(Char::isDigit).take(6) },
+                singleLine = true,
+                suffix = { Text(unit) },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = { text.toIntOrNull()?.takeIf { it > 0 }?.let(onConfirm) }) { Text("確定") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}
+
+@Composable
+private fun TimelapseStatus(tl: TimelapseState, onStop: () -> Unit, onBlack: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+            .clip(RoundedCornerShape(16.dp)).background(Color(0xCC000000)).padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                "● 縮時拍攝中　${tl.taken}" + (if (tl.total > 0) " / ${tl.total}" else "") + " 張",
+                color = Accent, fontSize = 14.sp
+            )
+            Text(
+                "已過 ${formatClock(tl.elapsedMs)}　下一張 ${(tl.nextInMs + 999) / 1000} 秒後",
+                color = Color(0xCCFFFFFF), fontSize = 12.sp
+            )
+        }
+        Chip("黑屏省電") { onBlack() }
+        Chip("■ 停止", true) { onStop() }
+    }
+}
+
+private fun formatDuration(sec: Int): String = formatDuration(sec.toLong())
+
+private fun formatDuration(sec: Long): String = when {
+    sec < 60 -> "${sec}秒"
+    sec < 3600 -> if (sec % 60 == 0L) "${sec / 60}分" else "${sec / 60}分${sec % 60}秒"
+    else -> {
+        val h = sec / 3600
+        val m = (sec % 3600) / 60
+        if (m == 0L) "${h}小時" else "${h}小時${m}分"
+    }
+}
+
+private fun formatClock(ms: Long): String {
+    val total = ms / 1000
+    val h = total / 3600
+    val m = (total % 3600) / 60
+    val s = total % 60
+    return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%02d:%02d".format(m, s)
 }

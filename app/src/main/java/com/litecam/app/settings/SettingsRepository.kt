@@ -61,6 +61,12 @@ class SettingsRepository(context: Context) {
             lutId = sp.getString("lutId", null),
             lutStrength = sp.getFloat("lutStrength", d.lutStrength),
             frontMirror = sp.getBoolean("frontMirror", d.frontMirror),
+            galleryMode = enumOf("galleryMode", d.galleryMode),
+            tlIntervalSec = sp.getInt("tlIntervalSec", d.tlIntervalSec),
+            tlLimit = enumOf("tlLimit", d.tlLimit),
+            tlCount = sp.getInt("tlCount", d.tlCount),
+            tlDurationMin = sp.getInt("tlDurationMin", d.tlDurationMin),
+            tlLockParams = sp.getBoolean("tlLockParams", d.tlLockParams),
             sceneMode = enumOf("sceneMode", d.sceneMode),
         )
     }
@@ -90,6 +96,12 @@ class SettingsRepository(context: Context) {
             .putString("lutId", s.lutId)
             .putFloat("lutStrength", s.lutStrength)
             .putBoolean("frontMirror", s.frontMirror)
+            .putString("galleryMode", s.galleryMode.name)
+            .putInt("tlIntervalSec", s.tlIntervalSec)
+            .putString("tlLimit", s.tlLimit.name)
+            .putInt("tlCount", s.tlCount)
+            .putInt("tlDurationMin", s.tlDurationMin)
+            .putBoolean("tlLockParams", s.tlLockParams)
             .putString("sceneMode", s.sceneMode.name)
             .apply()
     }

@@ -33,6 +33,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.litecam.app.settings.GalleryMode
 import com.litecam.app.ui.camera.CameraScreen
 import com.litecam.app.ui.camera.CameraViewModel
 import com.litecam.app.ui.gallery.GalleryScreen
@@ -70,6 +71,7 @@ class MainActivity : ComponentActivity() {
         }
         LaunchedEffect(Unit) { if (!granted) launcher.launch(Manifest.permission.CAMERA) }
 
+        val settings by vm.settings.collectAsStateWithLifecycle()
         var showSettings by remember { mutableStateOf(false) }
         var showGallery by remember { mutableStateOf(false) }
         LaunchedEffect(showSettings, showGallery) { vm.setInSettings(showSettings || showGallery) }
@@ -90,7 +92,13 @@ class MainActivity : ComponentActivity() {
                 CameraScreen(
                     vm = vm,
                     onOpenSettings = { showSettings = true },
-                    onOpenGallery = { showGallery = true },
+                    onOpenGallery = {
+                        when (settings.galleryMode) {
+                            GalleryMode.BUILTIN -> showGallery = true
+                            GalleryMode.SYSTEM_VIEW -> vm.lastPhotoUri()?.let { openGallery(it) } ?: run { showGallery = true }
+                            GalleryMode.SYSTEM_APP -> if (!openGalleryApp()) showGallery = true
+                        }
+                    },
                 )
             }
         }
@@ -105,6 +113,21 @@ class MainActivity : ComponentActivity() {
             )
         }
     }
+
+    override fun onResume() {
+        super.onResume()
+        vm.refreshThumb()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        vm.onAppStopped()
+    }
+
+    private fun openGalleryApp(): Boolean = runCatching {
+        startActivity(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_GALLERY))
+        true
+    }.getOrDefault(false)
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {

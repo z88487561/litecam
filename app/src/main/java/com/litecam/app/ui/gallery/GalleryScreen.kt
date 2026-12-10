@@ -8,7 +8,10 @@ import android.widget.Toast
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,6 +44,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -99,6 +103,7 @@ private fun GalleryPager(
     val pagerState = rememberPagerState(initialPage = start) { list.size }
     var zoomed by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var showBars by remember { mutableStateOf(true) }   // 點一下照片：隱藏／顯示上下列
 
     val current = list[pagerState.currentPage.coerceIn(0, list.lastIndex)]
     val dims by produceState<Pair<Int, Int>?>(null, current.uri) {
@@ -111,14 +116,15 @@ private fun GalleryPager(
         HorizontalPager(
             state = pagerState,
             userScrollEnabled = !zoomed,
+            beyondViewportPageCount = 1,                 // 預先載入前後各一張，滑動時不用等
             key = { index -> list.getOrNull(index)?.uri?.toString() ?: index },
             modifier = Modifier.fillMaxSize(),
         ) { page ->
-            ZoomableImage(list[page].uri, onZoomChanged = { zoomed = it })
+            ZoomableImage(list[page].uri, onZoomChanged = { zoomed = it }, onTap = { showBars = !showBars })
         }
 
         // 上方資訊列
-        Column(
+        if (showBars) Column(
             Modifier.align(Alignment.TopCenter).fillMaxWidth().background(Color(0x66000000))
                 .statusBarsPadding().padding(horizontal = 8.dp, vertical = 6.dp)
         ) {
@@ -140,7 +146,7 @@ private fun GalleryPager(
         }
 
         // 下方操作列
-        Row(
+        if (showBars) Row(
             Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color(0x66000000))
                 .navigationBarsPadding().padding(8.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
@@ -170,12 +176,12 @@ private fun GalleryPager(
     }
 }
 
-/** 單張照片：雙擊放大／還原，放大後可拖曳平移（放大時暫停左右換頁）。 */
+/** 單張照片：雙指縮放、雙擊放大／還原、放大後單指拖曳平移；單擊切換上下列。未放大時單指滑動交給換頁。 */
 @Composable
-private fun ZoomableImage(uri: Uri, onZoomChanged: (Boolean) -> Unit) {
+private fun ZoomableImage(uri: Uri, onZoomChanged: (Boolean) -> Unit, onTap: () -> Unit) {
     val context = LocalContext.current
     val bitmap by produceState<Bitmap?>(null, uri) {
-        value = withContext(Dispatchers.IO) { ImageLoader.loadOriented(context, uri, 2048)?.bitmap }
+        value = withContext(Dispatchers.IO) { ImageLoader.loadCached(context, uri, 2048)?.bitmap }
     }
     var scale by remember { mutableStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
@@ -188,22 +194,39 @@ private fun ZoomableImage(uri: Uri, onZoomChanged: (Boolean) -> Unit) {
         Modifier.fillMaxSize()
             .onSizeChanged { box = it }
             .pointerInput(Unit) {
-                detectTapGestures(onDoubleTap = {
-                    if (scale > 1f) { scale = 1f; offset = Offset.Zero } else scale = 2.5f
-                })
-            }
-            .pointerInput(scale > 1f) {
-                if (scale > 1f) {
-                    detectDragGestures { change, drag ->
-                        change.consume()
-                        val maxX = box.width * (scale - 1f) / 2f
-                        val maxY = box.height * (scale - 1f) / 2f
-                        offset = Offset(
-                            (offset.x + drag.x).coerceIn(-maxX, maxX),
-                            (offset.y + drag.y).coerceIn(-maxY, maxY),
-                        )
-                    }
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    do {
+                        val event = awaitPointerEvent()
+                        val pressed = event.changes.count { it.pressed }
+                        // 兩指（縮放）或已放大（平移）才攔截；未放大的單指滑動不攔截，讓 Pager 換頁
+                        if (pressed >= 2 || scale > 1f) {
+                            val zoom = event.calculateZoom()
+                            val pan = event.calculatePan()
+                            val newScale = (scale * zoom).coerceIn(1f, 5f)
+                            scale = newScale
+                            if (newScale > 1f) {
+                                val maxX = box.width * (newScale - 1f) / 2f
+                                val maxY = box.height * (newScale - 1f) / 2f
+                                offset = Offset(
+                                    (offset.x + pan.x).coerceIn(-maxX, maxX),
+                                    (offset.y + pan.y).coerceIn(-maxY, maxY),
+                                )
+                            } else {
+                                offset = Offset.Zero
+                            }
+                            event.changes.forEach { if (it.positionChanged()) it.consume() }
+                        }
+                    } while (event.changes.any { it.pressed })
                 }
+            }
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onTap = { onTap() },
+                    onDoubleTap = {
+                        if (scale > 1f) { scale = 1f; offset = Offset.Zero } else scale = 2.5f
+                    },
+                )
             },
         contentAlignment = Alignment.Center,
     ) {

@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.net.Uri
+import android.util.LruCache
 import androidx.exifinterface.media.ExifInterface
 import kotlin.math.max
 
@@ -15,6 +16,17 @@ import kotlin.math.max
 object ImageLoader {
     /** width/height 是轉正後的原始尺寸（不是縮小後的）。 */
     class Loaded(val bitmap: Bitmap, val width: Int, val height: Int)
+
+    // 相簿用的記憶體快取（約 1/8 可用記憶體）：左右滑回已看過的照片不必重新解碼
+    private val cache = object : LruCache<String, Loaded>((Runtime.getRuntime().maxMemory() / 8 / 1024).toInt()) {
+        override fun sizeOf(key: String, value: Loaded): Int = value.bitmap.byteCount / 1024
+    }
+
+    fun loadCached(context: Context, uri: Uri, maxEdge: Int): Loaded? {
+        val key = "$uri#$maxEdge"
+        cache.get(key)?.let { return it }
+        return loadOriented(context, uri, maxEdge)?.also { cache.put(key, it) }
+    }
 
     fun loadOriented(context: Context, uri: Uri, maxEdge: Int): Loaded? = runCatching {
         val r = context.contentResolver
