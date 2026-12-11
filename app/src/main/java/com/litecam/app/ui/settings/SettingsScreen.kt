@@ -20,6 +20,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -43,6 +44,7 @@ import com.litecam.app.settings.GridMode
 import com.litecam.app.settings.ShutterSoundType
 import com.litecam.app.settings.ThemeMode
 import com.litecam.app.settings.VolumeKeyAction
+import com.litecam.app.settings.WatermarkPosition
 import com.litecam.app.ui.camera.CameraViewModel
 
 @Composable
@@ -130,6 +132,31 @@ fun SettingsScreen(vm: CameraViewModel, onBack: () -> Unit) {
                     vm.update { it.copy(themeMode = v) }
                 }
                 SwitchRow("左手模式", "主要按鈕左右鏡射", s.leftHanded) { v -> vm.update { it.copy(leftHanded = v) } }
+
+                Header("分組資料夾")
+                SwitchRow(
+                    "依日期分組存放",
+                    "拍第一張時建立「年月日-序號」資料夾（序號每天從 1 開始）；按快門旁的「下一組」，下一張就存進新的資料夾",
+                    s.groupFolders
+                ) { v -> vm.update { it.copy(groupFolders = v) } }
+
+                Header("浮水印")
+                SwitchRow("啟用浮水印", "畫在成品照片上；取景畫面不會顯示", s.watermarkEnabled) { v ->
+                    vm.update { it.copy(watermarkEnabled = v) }
+                }
+                SwitchRow("顯示拍攝時間", "例如 2026-12-11 14:30", s.watermarkTime) { v ->
+                    vm.update { it.copy(watermarkTime = v) }
+                }
+                OutlinedTextField(
+                    value = s.watermarkText,
+                    onValueChange = { v -> vm.update { it.copy(watermarkText = v.take(60)) } },
+                    label = { Text("自訂文字（可空白）") },
+                    maxLines = 2,
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                )
+                ChoiceRow("位置", s.watermarkPos, WatermarkPosition.values().map { it to it.label }) { v ->
+                    vm.update { it.copy(watermarkPos = v) }
+                }
 
                 Header("進階")
                 var showDiag by remember { mutableStateOf(false) }

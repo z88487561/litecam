@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.litecam.app.camera.AspectMode
 import com.litecam.app.camera.FlashSetting
+import com.litecam.app.capture.GroupTracker
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -15,6 +16,19 @@ import kotlinx.coroutines.flow.asStateFlow
 class SettingsRepository(context: Context) {
     private val sp: SharedPreferences =
         context.getSharedPreferences("litecam_settings", Context.MODE_PRIVATE)
+
+    /** 分組資料夾的進度（日期、序號、這組張數），存在同一份 SharedPreferences。 */
+    val groups = GroupTracker(object : GroupTracker.Store {
+        override var day: String
+            get() = sp.getString("groupDay", "") ?: ""
+            set(v) { sp.edit().putString("groupDay", v).apply() }
+        override var seq: Int
+            get() = sp.getInt("groupSeq", 1)
+            set(v) { sp.edit().putInt("groupSeq", v).apply() }
+        override var shots: Int
+            get() = sp.getInt("groupShots", 0)
+            set(v) { sp.edit().putInt("groupShots", v).apply() }
+    })
 
     private val _flow = MutableStateFlow(read())
     val flow: StateFlow<CameraSettings> = _flow.asStateFlow()
@@ -68,6 +82,11 @@ class SettingsRepository(context: Context) {
             tlDurationMin = sp.getInt("tlDurationMin", d.tlDurationMin),
             tlLockParams = sp.getBoolean("tlLockParams", d.tlLockParams),
             sceneMode = enumOf("sceneMode", d.sceneMode),
+            groupFolders = sp.getBoolean("groupFolders", d.groupFolders),
+            watermarkEnabled = sp.getBoolean("wmEnabled", d.watermarkEnabled),
+            watermarkTime = sp.getBoolean("wmTime", d.watermarkTime),
+            watermarkText = sp.getString("wmText", d.watermarkText) ?: d.watermarkText,
+            watermarkPos = enumOf("wmPos", d.watermarkPos),
         )
     }
 
@@ -103,6 +122,11 @@ class SettingsRepository(context: Context) {
             .putInt("tlDurationMin", s.tlDurationMin)
             .putBoolean("tlLockParams", s.tlLockParams)
             .putString("sceneMode", s.sceneMode.name)
+            .putBoolean("groupFolders", s.groupFolders)
+            .putBoolean("wmEnabled", s.watermarkEnabled)
+            .putBoolean("wmTime", s.watermarkTime)
+            .putString("wmText", s.watermarkText)
+            .putString("wmPos", s.watermarkPos.name)
             .apply()
     }
 }

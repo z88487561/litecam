@@ -24,7 +24,10 @@ import com.litecam.app.capture.FilterProcessor
 import com.litecam.app.capture.LutProcessor
 import com.litecam.app.capture.MirrorProcessor
 import com.litecam.app.filter.LutRepository
+import com.litecam.app.capture.GroupInfo
 import com.litecam.app.capture.OutputOptions
+import com.litecam.app.capture.WatermarkProcessor
+import com.litecam.app.capture.WatermarkText
 import com.litecam.app.capture.PhotoProcessor
 import com.litecam.app.filter.Filters
 import com.litecam.app.gallery.GalleryItem
@@ -91,6 +94,10 @@ data class CameraUiState(
     val lutEffectAttached: Boolean = false,
     val tl: TimelapseState = TimelapseState(),
     val mode: CameraMode = CameraMode.PHOTO,
+    /** 疊圖對位：固定的參考照片（開啟疊圖當下的最後一張）。 */
+    val ghost: Bitmap? = null,
+    /** 0 = 關；1/2/3 = 30%/50%/70% 不透明度。 */
+    val ghostLevel: Int = 0,
 )
 
 class CameraViewModel(private val app: App) : ViewModel() {
@@ -100,6 +107,9 @@ class CameraViewModel(private val app: App) : ViewModel() {
 
     val settings: StateFlow<CameraSettings> = settingsRepo.flow
     val camInfo = camera.info
+
+    /** 目前這一組（分組資料夾）：資料夾名稱與已拍張數。 */
+    val group: StateFlow<GroupInfo> = settingsRepo.groups.state
 
     private val _ui = MutableStateFlow(CameraUiState())
     val ui: StateFlow<CameraUiState> = _ui.asStateFlow()
@@ -112,6 +122,9 @@ class CameraViewModel(private val app: App) : ViewModel() {
         val settings: CameraSettings,
         val name: String?,
         val aspectRatio: Float?,
+        /** 存進哪個子資料夾；null = 根目錄。拍攝當下就決定，之後按「下一組」不影響已排隊的照片。 */
+        val folder: String?,
+        val takenAt: Long,
     )
     private val saveQueue = Channel<SaveJob>(Channel.UNLIMITED)
     private var tlJob: Job? = null
@@ -413,7 +426,12 @@ class CameraViewModel(private val app: App) : ViewModel() {
     fun stopBurst() { burstJob?.cancel() }
 
     /** 拍一張並丟進存檔佇列。回傳是否成功。name 不為 null 時使用該檔名（縮時用）；silent = 不播快門聲。 */
-    private suspend fun captureOnce(name: String? = null, silent: Boolean = false, refocus: Boolean = false): Boolean {
+    private suspend fun captureOnce(
+        name: String? = null,
+        silent: Boolean = false,
+        refocus: Boolean = false,
+        folder: String? = null,
+    ): Boolean {
         val s = settingsRepo.value
         if (refocus) {
             try {
@@ -428,7 +446,9 @@ class CameraViewModel(private val app: App) : ViewModel() {
         try {
             val tmp = withTimeout(CAPTURE_TIMEOUT_MS) { camera.capture() }
             consecutiveFailures = 0
-            enqueueSave(tmp, s, name, captureAspectRatio(s))
+            // 拍成功才配置組別，失敗的快門不會佔用這組的張數
+            val target = folder ?: if (s.groupFolders) settingsRepo.groups.claim(today()) else null
+            enqueueSave(tmp, s, name, captureAspectRatio(s), target, System.currentTimeMillis())
             return true
         } catch (e: TimeoutCancellationException) {
             Log.e(TAG, "capture timeout", e)
@@ -451,9 +471,11 @@ class CameraViewModel(private val app: App) : ViewModel() {
         settings: CameraSettings,
         name: String?,
         aspectRatio: Float?,
+        folder: String?,
+        takenAt: Long,
     ) {
         _ui.update { it.copy(pendingSaves = it.pendingSaves + 1) }
-        val result = saveQueue.trySend(SaveJob(file, settings, name, aspectRatio))
+        val result = saveQueue.trySend(SaveJob(file, settings, name, aspectRatio, folder, takenAt))
         if (result.isFailure) {
             file.delete()
             _ui.update { it.copy(pendingSaves = (it.pendingSaves - 1).coerceAtLeast(0)) }
@@ -504,7 +526,7 @@ class CameraViewModel(private val app: App) : ViewModel() {
 
                     val ok = withContext(NonCancellable) {
                         captureMutex.withLock {
-                            captureOnce(name = "TL_${stamp}_${"%04d".format(n + 1)}", silent = true)
+                            captureOnce(name = "TL_${stamp}_${"%04d".format(n + 1)}", silent = true, folder = "TL_$stamp")
                         }
                     }
                     if (ok) {
@@ -582,7 +604,7 @@ class CameraViewModel(private val app: App) : ViewModel() {
             val notices = mutableListOf<String>()
             if (s.alsoSaveOriginal) {
                 try {
-                    val original = c.saver.save(tmp.readBytes(), "${name}_orig.jpg", s.saveTreeUri)
+                    val original = c.saver.save(tmp.readBytes(), "${name}_orig.jpg", s.saveTreeUri, job.folder)
                     if (original.usedFallback) notices += "原圖已改存至 Pictures/LiteCam"
                 } catch (e: Exception) {
                     Log.e(TAG, "original photo save failed", e)
@@ -597,6 +619,11 @@ class CameraViewModel(private val app: App) : ViewModel() {
                     c.luts.load(s.lutId)?.let { add(LutProcessor(it, s.lutStrength)) }
                 }
                 if (s.filterId != null && s.filterStrength > 0f) add(FilterProcessor(s.filterId, s.filterStrength))
+                // 浮水印放最後：在最終尺寸上繪製，不會被鏡像、裁切或濾鏡影響
+                if (s.watermarkEnabled) {
+                    val lines = WatermarkText.lines(s.watermarkTime, s.watermarkText, job.takenAt)
+                    if (lines.isNotEmpty()) add(WatermarkProcessor(lines, s.watermarkPos))
+                }
             }
             val bytes = c.pipeline.process(
                 tmp,
@@ -606,7 +633,7 @@ class CameraViewModel(private val app: App) : ViewModel() {
                 ),
                 perShot
             )
-            val saved = c.saver.save(bytes, "$name.jpg", s.saveTreeUri)
+            val saved = c.saver.save(bytes, "$name.jpg", s.saveTreeUri, job.folder)
             settingsRepo.lastPhotoUri = saved.uri.toString()
             loadThumb(saved.uri)
             if (saved.usedFallback) notices += "照片已改存至 Pictures/LiteCam"
@@ -657,6 +684,42 @@ class CameraViewModel(private val app: App) : ViewModel() {
             if (next != null) loadThumb(next.uri) else _ui.update { it.copy(thumb = null) }
         }
         ok
+    }
+
+    // ---------- 分組資料夾 ----------
+    private fun today(): String = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
+
+    /** 回到前景／跨日時校正「這是今天第幾組」。 */
+    fun refreshGroup() = settingsRepo.groups.refresh(today())
+
+    /** 按「下一組」：這組有拍過照片才會換；下一張照片才會建立新資料夾。 */
+    fun nextGroup() {
+        if (settingsRepo.groups.next(today())) {
+            postMessage("已換組，下一張存到 ${settingsRepo.groups.state.value.folder}")
+        } else {
+            postMessage("這一組還沒有照片")
+        }
+    }
+
+    // ---------- 疊圖對位 ----------
+    /** 關 → 30% → 50% → 70% → 關。從關到開時，把「目前最後一張照片」固定成參考圖。 */
+    fun cycleGhost() {
+        val next = (_ui.value.ghostLevel + 1) % 4
+        if (next == 0) {
+            _ui.update { it.copy(ghostLevel = 0, ghost = null) }
+            return
+        }
+        if (_ui.value.ghost != null) {
+            _ui.update { it.copy(ghostLevel = next) }
+            return
+        }
+        val uri = settingsRepo.lastPhotoUri?.let(Uri::parse)
+        if (uri == null) { postMessage("還沒有照片可以疊圖"); return }
+        viewModelScope.launch {
+            val bmp = withContext(Dispatchers.IO) { ImageLoader.loadOriented(app, uri, 1280)?.bitmap }
+            if (bmp == null) postMessage("無法載入上一張照片")
+            else _ui.update { it.copy(ghost = bmp, ghostLevel = next) }
+        }
     }
 
     private fun postMessage(msg: String) {

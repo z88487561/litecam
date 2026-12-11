@@ -37,6 +37,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AspectRatio
+import androidx.compose.material.icons.rounded.BrandingWatermark
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.BurstMode
 import androidx.compose.material.icons.rounded.Cameraswitch
 import androidx.compose.material.icons.rounded.FlashAuto
@@ -72,6 +74,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -119,6 +122,7 @@ fun CameraScreen(
     val info by vm.camInfo.collectAsStateWithLifecycle()
     val ui by vm.ui.collectAsStateWithLifecycle()
     val level by vm.level.collectAsStateWithLifecycle()
+    val group by vm.group.collectAsStateWithLifecycle()
 
     // 預覽一律用 TextureView（COMPATIBLE）：開關濾鏡只是改色彩參數，不必重建預覽或重新綁定相機。
     val previewView = remember {
@@ -209,6 +213,18 @@ fun CameraScreen(
         Box(previewModifier.clip(RectangleShape).background(Color.Black)) {
             key(previewView) { AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize()) }
 
+            // 疊圖對位：固定的參考照片半透明疊在取景畫面上。
+            // 前鏡頭預覽是鏡像的；若成品不鏡像，參考圖要翻轉才會和預覽對齊。
+            ui.ghost?.let { g ->
+                val flip = s.useFrontCamera && !s.frontMirror
+                Image(
+                    bitmap = g.asImageBitmap(), contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    alpha = when (ui.ghostLevel) { 1 -> 0.3f; 2 -> 0.5f; else -> 0.7f },
+                    modifier = Modifier.fillMaxSize().scale(scaleX = if (flip) -1f else 1f, scaleY = 1f),
+                )
+            }
+
             GridOverlay(s.grid, Modifier.fillMaxSize())
             if (s.levelEnabled) LevelOverlay(level, Modifier.fillMaxSize())
 
@@ -242,11 +258,18 @@ fun CameraScreen(
                 if (s.maxLongEdge > 0) append("・${s.maxLongEdge}px")
                 if (ui.pendingSaves > 0) append("・處理中 ${ui.pendingSaves}")
             }
-            Text(
-                sizeLabel, color = Color.White, fontSize = 11.sp,
-                modifier = Modifier.align(Alignment.TopStart).padding(10.dp)
-                    .clip(RoundedCornerShape(50)).background(Scrim).padding(horizontal = 10.dp, vertical = 5.dp)
-            )
+            Column(
+                Modifier.align(Alignment.TopStart).padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                InfoChip(sizeLabel)
+                if (s.groupFolders && ui.mode == CameraMode.PHOTO) {
+                    val label = group.folder.ifEmpty { "今日第 1 組" }
+                    InfoChip("$label・${group.shots} 張")
+                }
+                if (ui.ghostLevel > 0) InfoChip("疊圖 ${listOf(0, 30, 50, 70)[ui.ghostLevel]}%")
+                if (s.watermarkEnabled) InfoChip("浮水印")
+            }
 
             // 縮放按鈕（浮在取景框下方中央）
             ZoomPill(vm, Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp))
@@ -280,6 +303,7 @@ fun CameraScreen(
                 s = s,
                 hasFlash = info.hasFlash && !s.useFrontCamera,
                 vm = vm,
+                ghostLevel = ui.ghostLevel,
                 onFilters = { showFilters = !showFilters; showLut = false; showQuick = false },
                 onLut = { showLut = !showLut; showFilters = false; showQuick = false },
             )
@@ -374,10 +398,11 @@ fun CameraScreen(
             ) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 28.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Thumbnail(ui.thumb) { onOpenGallery() }
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                        Thumbnail(ui.thumb) { onOpenGallery() }
+                    }
                     ShutterButton(
                         mode = ui.mode,
                         running = ui.tl.running,
@@ -388,7 +413,16 @@ fun CameraScreen(
                         onBurstStart = { vm.startBurst() },
                         onBurstStop = { vm.stopBurst() },
                     )
-                    CircleIconButton(Icons.Rounded.Cameraswitch, "切換鏡頭", size = 56.dp) { vm.toggleCamera() }
+                    Row(
+                        Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (s.groupFolders && ui.mode == CameraMode.PHOTO) {
+                            NextGroupButton(group.shots) { vm.nextGroup() }
+                        }
+                        CircleIconButton(Icons.Rounded.Cameraswitch, "切換鏡頭", size = 48.dp) { vm.toggleCamera() }
+                    }
                 }
             }
         }
@@ -430,6 +464,7 @@ private fun QuickPanel(
     s: CameraSettings,
     hasFlash: Boolean,
     vm: CameraViewModel,
+    ghostLevel: Int,
     onFilters: () -> Unit,
     onLut: () -> Unit,
 ) {
@@ -462,6 +497,19 @@ private fun QuickPanel(
             }
             QuickTile(Icons.Rounded.Palette, if (s.filterId == null) "濾鏡" else Filters.label(s.filterId), s.filterId != null, m) { onFilters() }
             QuickTile(Icons.Rounded.Tune, if (s.lutId == null) "LUT" else Filters.label(s.lutId), s.lutId != null, m) { onLut() }
+        }
+        Row(Modifier.fillMaxWidth()) {
+            val m = Modifier.weight(1f)
+            QuickTile(
+                Icons.Rounded.Layers,
+                if (ghostLevel == 0) "疊圖" else "疊圖 ${listOf(0, 30, 50, 70)[ghostLevel]}%",
+                ghostLevel > 0, m
+            ) { vm.cycleGhost() }
+            QuickTile(Icons.Rounded.BrandingWatermark, "浮水印", s.watermarkEnabled, m) {
+                vm.update { it.copy(watermarkEnabled = !it.watermarkEnabled) }
+            }
+            Spacer(m)
+            Spacer(m)
         }
     }
 }
@@ -548,6 +596,28 @@ private fun ModeCarousel(mode: CameraMode, enabled: Boolean, onSelect: (CameraMo
                     .padding(horizontal = 18.dp, vertical = 8.dp),
             )
         }
+    }
+}
+
+@Composable
+private fun InfoChip(text: String) {
+    Text(
+        text, color = Color.White, fontSize = 11.sp,
+        modifier = Modifier.clip(RoundedCornerShape(50)).background(Scrim).padding(horizontal = 10.dp, vertical = 5.dp)
+    )
+}
+
+/** 快門旁的「下一組」：這組有照片時亮起並顯示張數；點下去後，下一張照片會存進新的資料夾。 */
+@Composable
+private fun NextGroupButton(shots: Int, onClick: () -> Unit) {
+    val active = shots > 0
+    Column(
+        Modifier.size(48.dp).clip(CircleShape).background(if (active) Accent else Scrim).clickable(onClick = onClick),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text("下一組", color = if (active) OnAccent else Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        if (active) Text("$shots 張", color = OnAccent, fontSize = 9.sp)
     }
 }
 

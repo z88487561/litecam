@@ -50,9 +50,17 @@ class GalleryRepository(private val context: Context) {
 
         if (treeUri != null) {
             runCatching {
-                DocumentFile.fromTreeUri(context, Uri.parse(treeUri))?.listFiles()
-                    ?.filter { it.isFile && it.type?.startsWith("image/") == true }
-                    ?.forEach { out += GalleryItem(it.uri, it.name ?: "", it.lastModified(), it.length(), "自訂資料夾") }
+                val root = DocumentFile.fromTreeUri(context, Uri.parse(treeUri))
+                // 分組資料夾：根目錄＋底下一層子資料夾（例如 20261211-1）
+                fun addImages(dir: DocumentFile, label: String) {
+                    dir.listFiles()
+                        .filter { it.isFile && it.type?.startsWith("image/") == true }
+                        .forEach { out += GalleryItem(it.uri, it.name ?: "", it.lastModified(), it.length(), label) }
+                }
+                if (root != null) {
+                    addImages(root, "自訂資料夾")
+                    root.listFiles().filter { it.isDirectory }.forEach { addImages(it, "自訂資料夾/${it.name ?: ""}") }
+                }
             }
         }
         return out.sortedByDescending { it.dateMs }   // 穩定排序：同一秒內維持查詢順序（新→舊）

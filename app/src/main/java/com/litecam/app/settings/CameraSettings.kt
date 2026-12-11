@@ -13,6 +13,10 @@ enum class ThemeMode(val label: String) { SYSTEM("跟隨系統"), LIGHT("淺色"
 /** 場景模式：對應一組預設濾鏡（見 ScenePresets）。 */
 enum class SceneMode { AUTO, LANDSCAPE, PORTRAIT, FOOD }
 
+enum class WatermarkPosition(val label: String) {
+    BOTTOM_RIGHT("右下"), BOTTOM_LEFT("左下"), TOP_RIGHT("右上"), TOP_LEFT("左上")
+}
+
 data class CameraSettings(
     // 拍攝
     val useFrontCamera: Boolean = false,
@@ -57,4 +61,12 @@ data class CameraSettings(
     val lutId: String? = null,
     val lutStrength: Float = 1f,
     val sceneMode: SceneMode = SceneMode.AUTO,
+    // ---- 分組資料夾 ----
+    /** 照片依「yyyyMMdd-序號」分到子資料夾；快門旁出現「下一組」按鈕。 */
+    val groupFolders: Boolean = true,
+    // ---- 浮水印 ----
+    val watermarkEnabled: Boolean = false,
+    val watermarkTime: Boolean = true,
+    val watermarkText: String = "",
+    val watermarkPos: WatermarkPosition = WatermarkPosition.BOTTOM_RIGHT,
 )

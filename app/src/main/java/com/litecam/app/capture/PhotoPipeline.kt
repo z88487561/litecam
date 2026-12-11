@@ -10,6 +10,8 @@ data class OutputOptions(
     val maxLongEdge: Int,
     /** 縮小解析度後的銳化強度 0..1（0 = 不銳化）。只在真的有縮圖時才套用。 */
     val sharpen: Float = 0.4f,
+    /** true：即使大小與尺寸都已符合，也一定重新編碼成 JPEG（來源可能是 PNG／HEIC 等）。 */
+    val forceEncode: Boolean = false,
 )
 
 /** 暫存 JPEG →（解碼轉正 → 後處理 → 縮檔）→ 最終 JPEG bytes。 */
@@ -24,7 +26,7 @@ class PhotoPipeline(
         val needShrink = opt.targetBytes > 0 && src.length() > opt.targetBytes
 
         // 已符合條件：原檔直接輸出（保留 EXIF，也最省時間）
-        if (procs.isEmpty() && !needResize && !needShrink) return src.readBytes()
+        if (procs.isEmpty() && !needResize && !needShrink && !opt.forceEncode) return src.readBytes()
 
         var bmp = SizeReducer.decodeOriented(src, opt.maxLongEdge)
         for (p in procs) bmp = p.process(bmp)

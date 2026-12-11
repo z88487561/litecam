@@ -21,6 +21,13 @@ object SizeReducer {
         return o.outWidth to o.outHeight
     }
 
+    /** 檔案格式（例如 image/jpeg）；讀不出來時回傳 null。 */
+    fun readMime(file: File): String? {
+        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.path, o)
+        return o.outMimeType
+    }
+
     /** 解碼（用 inSampleSize 控制記憶體）、縮到長邊上限、依 EXIF 轉正。 */
     fun decodeOriented(file: File, maxLongEdge: Int): Bitmap {
         val (w, h) = readSize(file)

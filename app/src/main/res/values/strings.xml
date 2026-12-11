@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">LiteCam</string>
+    <string name="share_compress_label">LiteCam 壓縮</string>
 </resources>

@@ -78,6 +78,20 @@ class ImageSaverTest {
         assertEquals(1, storage.mediaDeletes)
     }
 
+    @Test
+    fun passesSanitizedSubFolderToStorage() {
+        val storage = FakeImageStorage()
+
+        ImageSaver(storage).save(BYTES, "photo.jpg", null, "20261211-2")
+        assertEquals("20261211-2", storage.lastMediaFolder)
+
+        ImageSaver(storage).save(BYTES, "photo.jpg", TREE_URI.toString(), "a/b:c")
+        assertEquals("a_b_c", storage.lastTreeFolder)
+
+        ImageSaver(storage).save(BYTES, "photo.jpg", null, null)
+        assertEquals(null, storage.lastMediaFolder)
+    }
+
     private class FakeImageStorage : ImageStorage {
         var treeAvailable = true
         var treeWriteFailure: Exception? = null
@@ -91,8 +105,13 @@ class ImageSaverTest {
         var mediaPublishes = 0
         var mediaDeletes = 0
 
-        override fun createTreeFile(tree: Uri, name: String): Uri? =
-            if (treeAvailable) TREE_FILE_URI else null
+        var lastTreeFolder: String? = null
+        var lastMediaFolder: String? = null
+
+        override fun createTreeFile(tree: Uri, name: String, folder: String?): Uri? {
+            lastTreeFolder = folder
+            return if (treeAvailable) TREE_FILE_URI else null
+        }
 
         override fun writeTreeFile(uri: Uri, bytes: ByteArray) {
             treeWrites++
@@ -104,8 +123,9 @@ class ImageSaverTest {
             return true
         }
 
-        override fun insertMediaStore(name: String): Uri {
+        override fun insertMediaStore(name: String, folder: String?): Uri {
             mediaInserts++
+            lastMediaFolder = folder
             return MEDIA_URI
         }
 

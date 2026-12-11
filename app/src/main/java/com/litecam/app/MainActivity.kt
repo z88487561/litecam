@@ -100,6 +100,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         vm.refreshThumb()
+        vm.refreshGroup()
     }
 
     override fun onStop() {
