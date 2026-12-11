@@ -5,7 +5,10 @@ import com.litecam.app.camera.FlashSetting
 
 enum class GridMode(val label: String) { OFF("關閉"), THIRDS("九宮格"), CENTER("中心十字") }
 enum class VolumeKeyAction(val label: String) { SHUTTER("快門"), ZOOM("縮放"), OFF("無動作") }
-enum class ShutterSoundType(val label: String) { OFF("靜音"), SYSTEM("系統快門聲"), CLICK("機械喀嚓"), SOFT("輕柔") }
+enum class ShutterSoundType(val label: String) {
+    OFF("靜音"), SYSTEM("系統快門聲"), CLICK("機械喀嚓"), SOFT("輕柔"),
+    SLR("單眼反光鏡"), RANGEFINDER("旁軸輕響"), FILM("底片捲片"), INSTANT("拍立得"), COMPACT("小數位 嗶‧喀")
+}
 enum class TimelapseLimit(val label: String) { NONE("不限"), COUNT("張數"), DURATION("時間") }
 
 enum class ThemeMode(val label: String) { SYSTEM("跟隨系統"), LIGHT("淺色"), DARK("深色") }
@@ -37,7 +40,7 @@ data class CameraSettings(
     val shutterVolume: Float = 0.8f,
     // 輸出（小檔）
     /** 目標檔案大小上限（KB），0 = 不限制。 */
-    val targetSizeKb: Int = 400,
+    val targetSizeKb: Int = 300,
     /** 長邊像素上限，0 = 不限制（1920 → 1920×1440 @4:3）。 */
     val maxLongEdge: Int = 1920,
     val alsoSaveOriginal: Boolean = false,
@@ -46,7 +49,7 @@ data class CameraSettings(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val leftHanded: Boolean = false,
     /** 前鏡頭：true = 儲存結果與預覽相同（左右鏡像）；false = 儲存實際方向。 */
-    val frontMirror: Boolean = false,
+    val frontMirror: Boolean = true,
     // 間隔攝影（縮時）
     val tlIntervalSec: Int = 5,
     val tlLimit: TimelapseLimit = TimelapseLimit.COUNT,
@@ -63,7 +66,7 @@ data class CameraSettings(
     val sceneMode: SceneMode = SceneMode.AUTO,
     // ---- 分組資料夾 ----
     /** 照片依「yyyyMMdd-序號」分到子資料夾；快門旁出現「下一組」按鈕。 */
-    val groupFolders: Boolean = true,
+    val groupFolders: Boolean = false,
     // ---- 浮水印 ----
     val watermarkEnabled: Boolean = false,
     val watermarkTime: Boolean = true,

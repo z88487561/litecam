@@ -35,7 +35,7 @@ class ImageSaver internal constructor(private val storage: ImageStorage) {
                 val uri = saveToTree(bytes, displayName, Uri.parse(treeUri), sub)
                 return SaveResult(uri, usedFallback = false)
             } catch (treeError: Exception) {
-                Log.w(TAG, "Custom folder save failed; falling back to Pictures/LiteCam", treeError)
+                Log.w(TAG, "Custom folder save failed; falling back to DCIM/LiteCam", treeError)
                 try {
                     return SaveResult(saveToMediaStore(bytes, displayName, sub), usedFallback = true)
                 } catch (fallbackError: Exception) {
@@ -101,7 +101,7 @@ class ImageSaver internal constructor(private val storage: ImageStorage) {
             val values = ContentValues().apply {
                 put(MediaStore.Images.Media.DISPLAY_NAME, name)
                 put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-                put(MediaStore.Images.Media.RELATIVE_PATH, if (folder == null) "Pictures/LiteCam" else "Pictures/LiteCam/$folder")
+                put(MediaStore.Images.Media.RELATIVE_PATH, if (folder == null) "DCIM/LiteCam" else "DCIM/LiteCam/$folder")
                 put(MediaStore.Images.Media.DATE_TAKEN, System.currentTimeMillis())
                 put(MediaStore.Images.Media.IS_PENDING, 1)
             }

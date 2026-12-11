@@ -48,7 +48,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
- * 相簿「分享」→ 隨手拍：把選取的照片依「檔案大小上限／長邊像素」壓小，存到 Pictures/LiteCam/壓縮，
+ * 相簿「分享」→ 隨手拍：把選取的照片依「檔案大小上限／長邊像素」壓小，存到 DCIM/LiteCam/壓縮，
  * 完成後可以直接再分享出去。大小預設取自 App 設定，這裡可以針對這一次臨時改。
  */
 class ShareCompressActivity : ComponentActivity() {
@@ -138,7 +138,7 @@ class ShareCompressActivity : ComponentActivity() {
 
             if (finished) {
                 val ok = rows.filter { it.saved != null }
-                Text("完成：${ok.size} 張已存到 Pictures/LiteCam/壓縮" + if (ok.size < rows.size) "（${rows.size - ok.size} 張失敗）" else "")
+                Text("完成：${ok.size} 張已存到 DCIM/LiteCam/壓縮" + if (ok.size < rows.size) "（${rows.size - ok.size} 張失敗）" else "")
                 LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(rows) { r ->
                         Column {

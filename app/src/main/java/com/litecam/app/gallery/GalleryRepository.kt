@@ -12,11 +12,11 @@ class GalleryItem(
     val name: String,
     val dateMs: Long,
     val sizeBytes: Long,
-    /** 顯示用的位置（例如 Pictures/LiteCam/）。 */
+    /** 顯示用的位置（例如 DCIM/LiteCam/）。 */
     val folder: String = "",
 )
 
-/** 列出 LiteCam 拍的照片：預設資料夾（Pictures/LiteCam）＋使用者指定的資料夾，新的在前。 */
+/** 列出 LiteCam 拍的照片：預設資料夾（DCIM/LiteCam，也包含舊版存在 Pictures/LiteCam 的照片）＋使用者指定的資料夾，新的在前。 */
 class GalleryRepository(private val context: Context) {
 
     fun list(treeUri: String?): List<GalleryItem> {
@@ -33,7 +33,8 @@ class GalleryRepository(private val context: Context) {
             )
             context.contentResolver.query(
                 base, proj,
-                "${MediaStore.Images.Media.RELATIVE_PATH} LIKE ?", arrayOf("Pictures/LiteCam%"),
+                "${MediaStore.Images.Media.RELATIVE_PATH} LIKE ? OR ${MediaStore.Images.Media.RELATIVE_PATH} LIKE ?",
+                arrayOf("DCIM/LiteCam%", "Pictures/LiteCam%"),
                 "${MediaStore.Images.Media.DATE_ADDED} DESC, ${MediaStore.Images.Media._ID} DESC"
             )?.use { c ->
                 while (c.moveToNext()) {

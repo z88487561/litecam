@@ -9,7 +9,12 @@ import com.litecam.app.settings.ShutterSoundType
 
 class ShutterSound(private val context: Context) {
 
-    private class Loaded(val pool: SoundPool, val click: Int, val soft: Int, val tick: Int, val sys: MediaActionSound)
+    private class Loaded(
+        val pool: SoundPool,
+        val sounds: Map<ShutterSoundType, Int>,
+        val tick: Int,
+        val sys: MediaActionSound,
+    )
 
     private val loaded by lazy {
         val pool = SoundPool.Builder()
@@ -22,8 +27,15 @@ class ShutterSound(private val context: Context) {
             ).build()
         Loaded(
             pool,
-            pool.load(context, R.raw.shutter_click, 1),
-            pool.load(context, R.raw.shutter_soft, 1),
+            mapOf(
+                ShutterSoundType.CLICK to pool.load(context, R.raw.shutter_click, 1),
+                ShutterSoundType.SOFT to pool.load(context, R.raw.shutter_soft, 1),
+                ShutterSoundType.SLR to pool.load(context, R.raw.shutter_slr, 1),
+                ShutterSoundType.RANGEFINDER to pool.load(context, R.raw.shutter_rangefinder, 1),
+                ShutterSoundType.FILM to pool.load(context, R.raw.shutter_film, 1),
+                ShutterSoundType.INSTANT to pool.load(context, R.raw.shutter_instant, 1),
+                ShutterSoundType.COMPACT to pool.load(context, R.raw.shutter_compact, 1),
+            ),
             pool.load(context, R.raw.timer_tick, 1),
             MediaActionSound().apply { load(MediaActionSound.SHUTTER_CLICK) },
         )
@@ -38,8 +50,7 @@ class ShutterSound(private val context: Context) {
         when (type) {
             ShutterSoundType.OFF -> Unit
             ShutterSoundType.SYSTEM -> l.sys.play(MediaActionSound.SHUTTER_CLICK)
-            ShutterSoundType.CLICK -> l.pool.play(l.click, v, v, 1, 0, 1f)
-            ShutterSoundType.SOFT -> l.pool.play(l.soft, v, v, 1, 0, 1f)
+            else -> l.sounds[type]?.let { l.pool.play(it, v, v, 1, 0, 1f) }
         }
     }
 

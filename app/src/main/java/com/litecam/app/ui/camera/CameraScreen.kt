@@ -38,6 +38,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.BrandingWatermark
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.BurstMode
 import androidx.compose.material.icons.rounded.Cameraswitch
@@ -508,7 +509,9 @@ private fun QuickPanel(
             QuickTile(Icons.Rounded.BrandingWatermark, "浮水印", s.watermarkEnabled, m) {
                 vm.update { it.copy(watermarkEnabled = !it.watermarkEnabled) }
             }
-            Spacer(m)
+            QuickTile(Icons.Rounded.Folder, "分組", s.groupFolders, m) {
+                vm.update { it.copy(groupFolders = !it.groupFolders) }
+            }
             Spacer(m)
         }
     }

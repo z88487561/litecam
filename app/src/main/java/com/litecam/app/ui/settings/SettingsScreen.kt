@@ -110,6 +110,7 @@ fun SettingsScreen(vm: CameraViewModel, onBack: () -> Unit) {
                 Header("快門聲")
                 ChoiceRow("音效", s.shutterSound, ShutterSoundType.values().map { it to it.label }) { v ->
                     vm.update { it.copy(shutterSound = v) }
+                    vm.previewShutterSound(v)   // 選到就先聽一次
                 }
                 Text("音量 ${(s.shutterVolume * 100).toInt()}%", modifier = Modifier.padding(top = 8.dp))
                 Slider(value = s.shutterVolume, onValueChange = { v -> vm.update { it.copy(shutterVolume = v) } })
@@ -119,7 +120,7 @@ fun SettingsScreen(vm: CameraViewModel, onBack: () -> Unit) {
                 val folderName = s.saveTreeUri?.let {
                     runCatching { DocumentFile.fromTreeUri(context, Uri.parse(it))?.name }.getOrNull()
                 }
-                Text(folderName?.let { "自訂資料夾：$it" } ?: "預設：Pictures/LiteCam")
+                Text(folderName?.let { "自訂資料夾：$it" } ?: "預設：DCIM/LiteCam")
                 Row {
                     TextButton(onClick = { folderPicker.launch(null) }) { Text("選擇資料夾") }
                     if (s.saveTreeUri != null) {

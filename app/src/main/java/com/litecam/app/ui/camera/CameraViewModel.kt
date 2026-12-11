@@ -34,6 +34,7 @@ import com.litecam.app.gallery.GalleryItem
 import com.litecam.app.util.ImageLoader
 import com.litecam.app.filter.ScenePresets
 import com.litecam.app.settings.SceneMode
+import com.litecam.app.settings.ShutterSoundType
 import com.litecam.app.settings.CameraSettings
 import com.litecam.app.settings.TimelapseLimit
 import com.litecam.app.settings.VolumeKeyAction
@@ -605,7 +606,7 @@ class CameraViewModel(private val app: App) : ViewModel() {
             if (s.alsoSaveOriginal) {
                 try {
                     val original = c.saver.save(tmp.readBytes(), "${name}_orig.jpg", s.saveTreeUri, job.folder)
-                    if (original.usedFallback) notices += "原圖已改存至 Pictures/LiteCam"
+                    if (original.usedFallback) notices += "原圖已改存至 DCIM/LiteCam"
                 } catch (e: Exception) {
                     Log.e(TAG, "original photo save failed", e)
                     notices += "原圖存檔失敗"
@@ -636,7 +637,7 @@ class CameraViewModel(private val app: App) : ViewModel() {
             val saved = c.saver.save(bytes, "$name.jpg", s.saveTreeUri, job.folder)
             settingsRepo.lastPhotoUri = saved.uri.toString()
             loadThumb(saved.uri)
-            if (saved.usedFallback) notices += "照片已改存至 Pictures/LiteCam"
+            if (saved.usedFallback) notices += "照片已改存至 DCIM/LiteCam"
             if (notices.isNotEmpty()) postMessage(notices.distinct().joinToString("；"))
         } finally {
             tmp.delete()
@@ -684,6 +685,11 @@ class CameraViewModel(private val app: App) : ViewModel() {
             if (next != null) loadThumb(next.uri) else _ui.update { it.copy(thumb = null) }
         }
         ok
+    }
+
+    /** 設定頁選音效時試聽（用目前的音量）。 */
+    fun previewShutterSound(type: ShutterSoundType) {
+        c.sound.playShutter(type, settingsRepo.value.shutterVolume)
     }
 
     // ---------- 分組資料夾 ----------
