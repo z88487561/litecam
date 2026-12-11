@@ -107,6 +107,12 @@ fun SettingsScreen(vm: CameraViewModel, onBack: () -> Unit) {
                     vm.update { it.copy(volumeKey = v) }
                 }
 
+                SwitchRow(
+                    "螢幕模式",
+                    "拍電腦螢幕用：濾掉螢幕像素格線並關閉銳化，同樣大小下文字更乾淨；拍一般照片請關閉",
+                    s.screenMode
+                ) { v -> vm.update { it.copy(screenMode = v) } }
+
                 Header("快門聲")
                 ChoiceRow("音效", s.shutterSound, ShutterSoundType.values().map { it to it.label }) { v ->
                     vm.update { it.copy(shutterSound = v) }

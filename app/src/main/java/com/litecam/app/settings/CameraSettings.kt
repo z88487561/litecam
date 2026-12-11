@@ -67,6 +67,8 @@ data class CameraSettings(
     // ---- 分組資料夾 ----
     /** 照片依「yyyyMMdd-序號」分到子資料夾；快門旁出現「下一組」按鈕。 */
     val groupFolders: Boolean = false,
+    /** 螢幕模式：拍電腦螢幕用。濾掉像素格線（省位元組、字更乾淨），並關閉銳化。 */
+    val screenMode: Boolean = false,
     // ---- 浮水印 ----
     val watermarkEnabled: Boolean = false,
     val watermarkTime: Boolean = true,

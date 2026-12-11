@@ -32,6 +32,6 @@ class PhotoPipeline(
         for (p in procs) bmp = p.process(bmp)
         // 縮圖會讓細節變軟 → 縮完、壓縮前銳化一次；之後只做「一次」JPEG 編碼
         if (needResize && opt.sharpen > 0f) bmp = Sharpen.apply(bmp, opt.sharpen)
-        return SizeReducer.encode(bmp, opt.targetBytes, if (needResize) opt.sharpen else 0f)
+        return SizeReducer.encode(bmp, opt.targetBytes, opt.sharpen)   // 編碼器再縮小時也要補銳化（螢幕模式傳 0）
     }
 }

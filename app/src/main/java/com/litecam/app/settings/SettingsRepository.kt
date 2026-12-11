@@ -83,6 +83,7 @@ class SettingsRepository(context: Context) {
             tlLockParams = sp.getBoolean("tlLockParams", d.tlLockParams),
             sceneMode = enumOf("sceneMode", d.sceneMode),
             groupFolders = sp.getBoolean("groupFolders", d.groupFolders),
+            screenMode = sp.getBoolean("screenMode", d.screenMode),
             watermarkEnabled = sp.getBoolean("wmEnabled", d.watermarkEnabled),
             watermarkTime = sp.getBoolean("wmTime", d.watermarkTime),
             watermarkText = sp.getString("wmText", d.watermarkText) ?: d.watermarkText,
@@ -123,6 +124,7 @@ class SettingsRepository(context: Context) {
             .putBoolean("tlLockParams", s.tlLockParams)
             .putString("sceneMode", s.sceneMode.name)
             .putBoolean("groupFolders", s.groupFolders)
+            .putBoolean("screenMode", s.screenMode)
             .putBoolean("wmEnabled", s.watermarkEnabled)
             .putBoolean("wmTime", s.watermarkTime)
             .putString("wmText", s.watermarkText)

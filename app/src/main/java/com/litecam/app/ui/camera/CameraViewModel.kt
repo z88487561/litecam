@@ -26,6 +26,7 @@ import com.litecam.app.capture.MirrorProcessor
 import com.litecam.app.filter.LutRepository
 import com.litecam.app.capture.GroupInfo
 import com.litecam.app.capture.OutputOptions
+import com.litecam.app.capture.ScreenModeProcessor
 import com.litecam.app.capture.WatermarkProcessor
 import com.litecam.app.capture.WatermarkText
 import com.litecam.app.capture.PhotoProcessor
@@ -200,7 +201,7 @@ class CameraViewModel(private val app: App) : ViewModel() {
                     // 之後會縮圖／重新壓縮：先用 100 輸出，最後只留一次有損壓縮
                     jpegQuality = when {
                         s.alsoSaveOriginal -> 95
-                        s.maxLongEdge > 0 || s.targetSizeKb > 0 -> 100
+                        s.targetSizeKb > 0 -> 100   // 一定會重新壓縮才用 100；只限制長邊時原檔可能直接輸出，維持 92 避免檔案過大
                         else -> 92
                     },
                     useLutEffect = s.lutId != null || _ui.value.lutEffectAttached,
@@ -620,6 +621,8 @@ class CameraViewModel(private val app: App) : ViewModel() {
                     c.luts.load(s.lutId)?.let { add(LutProcessor(it, s.lutStrength)) }
                 }
                 if (s.filterId != null && s.filterStrength > 0f) add(FilterProcessor(s.filterId, s.filterStrength))
+                // 螢幕模式：濾掉螢幕像素格線（在浮水印之前，浮水印文字才不會被濾掉）
+                if (s.screenMode) add(ScreenModeProcessor())
                 // 浮水印放最後：在最終尺寸上繪製，不會被鏡像、裁切或濾鏡影響
                 if (s.watermarkEnabled) {
                     val lines = WatermarkText.lines(s.watermarkTime, s.watermarkText, job.takenAt)
@@ -631,6 +634,8 @@ class CameraViewModel(private val app: App) : ViewModel() {
                 OutputOptions(
                     targetBytes = if (s.targetSizeKb > 0) s.targetSizeKb * 1024L else 0L,
                     maxLongEdge = s.maxLongEdge,
+                    // 螢幕模式不銳化：銳化會把螢幕格線和摩爾紋一起放大
+                    sharpen = if (s.screenMode) 0f else 0.4f,
                 ),
                 perShot
             )

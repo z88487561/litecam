@@ -38,6 +38,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.BrandingWatermark
+import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.BurstMode
@@ -270,6 +271,7 @@ fun CameraScreen(
                 }
                 if (ui.ghostLevel > 0) InfoChip("疊圖 ${listOf(0, 30, 50, 70)[ui.ghostLevel]}%")
                 if (s.watermarkEnabled) InfoChip("浮水印")
+                if (s.screenMode) InfoChip("螢幕模式")
             }
 
             // 縮放按鈕（浮在取景框下方中央）
@@ -512,7 +514,9 @@ private fun QuickPanel(
             QuickTile(Icons.Rounded.Folder, "分組", s.groupFolders, m) {
                 vm.update { it.copy(groupFolders = !it.groupFolders) }
             }
-            Spacer(m)
+            QuickTile(Icons.Rounded.DesktopWindows, "螢幕", s.screenMode, m) {
+                vm.update { it.copy(screenMode = !it.screenMode) }
+            }
         }
     }
 }

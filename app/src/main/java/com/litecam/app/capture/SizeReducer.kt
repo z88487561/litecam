@@ -13,6 +13,9 @@ import kotlin.math.sqrt
 object SizeReducer {
     private const val MAX_QUALITY = 92
     private const val MIN_QUALITY = 40
+    /** 偏好的品質下限：低於這個值寧可縮小解析度（文字邊緣的壓縮雜訊比輕微縮小更難看）。 */
+    private const val PREFERRED_MIN_QUALITY = 55
+    private const val MAX_ROUNDS = 6
     private const val MIN_LONG_EDGE = 480
 
     fun readSize(file: File): Pair<Int, Int> {
@@ -65,47 +68,66 @@ object SizeReducer {
     }
 
     /**
-     * 編碼成 JPEG。targetBytes>0 時先估算品質，再搜尋符合上限的最高品質；
-     * 品質壓到底仍超標才縮小解析度（×0.85）再試。
+     * 編碼成 JPEG（輸出一律是 JPEG，不依賴 WebP/HEIC）。
+     *
+     * 策略：品質有一個「偏好下限」[PREFERRED_MIN_QUALITY]。
+     * 1. 先試最高品質，已在上限內就直接輸出。
+     * 2. 用偏好下限品質試一次：放得下 → 在「下限～最高」之間二分搜尋最高的可用品質。
+     * 3. 放不下 → 不再把品質壓到更低，改縮小解析度。位元組數大致和像素數成正比，
+     *    所以一次算出剛好的縮放比例（每次都從原圖縮，不會連續縮兩次），再回到步驟 2。
+     * 4. 縮到解析度下限仍放不下，才允許品質低於偏好下限（盡力而為）。
      */
     fun encode(source: Bitmap, targetBytes: Long, sharpen: Float = 0f): ByteArray {
         if (targetBytes <= 0) return compress(source, MAX_QUALITY)
 
+        val top = compress(source, MAX_QUALITY)
+        if (top.size <= targetBytes) return top
+
+        val longEdge = max(source.width, source.height)
         var bmp = source
-        while (true) {
-            val highestQuality = compress(bmp, MAX_QUALITY)
-            if (highestQuality.size <= targetBytes) return highestQuality
+        var scale = 1.0
+        repeat(MAX_ROUNDS) {
+            val atFloor = compress(bmp, PREFERRED_MIN_QUALITY)
+            if (atFloor.size <= targetBytes) return searchHigher(bmp, atFloor, targetBytes)
 
-            val estimate = (
-                MAX_QUALITY * sqrt(targetBytes.toDouble() / highestQuality.size)
-                ).roundToInt().coerceIn(MIN_QUALITY, MAX_QUALITY - 1)
-            val estimated = compress(bmp, estimate)
-            var best: ByteArray? = null
-            var lo: Int
-            var hi: Int
-            if (estimated.size <= targetBytes) {
-                best = estimated
-                lo = estimate + 1
-                hi = MAX_QUALITY - 1
-            } else {
-                lo = MIN_QUALITY
-                hi = estimate - 1
-            }
-            while (lo <= hi) {
-                val mid = (lo + hi) / 2
-                val out = compress(bmp, mid)
-                if (out.size <= targetBytes) { best = out; lo = mid + 1 } else hi = mid - 1
-            }
-            if (best != null) return best
+            val ratio = (sqrt(targetBytes.toDouble() / atFloor.size) * 0.97).coerceIn(0.5, 0.97)
+            val nextScale = scale * ratio
+            if (longEdge * nextScale < MIN_LONG_EDGE) return searchLower(bmp, targetBytes)
 
-            val long = max(bmp.width, bmp.height)
-            if (long <= MIN_LONG_EDGE) return compress(bmp, MIN_QUALITY)   // 已到下限，盡力而為
-            // 再縮小一次會讓細節更軟，縮完補一次同強度的銳化
+            scale = nextScale
             val scaled = Bitmap.createScaledBitmap(
-                bmp, (bmp.width * 0.85f).roundToInt(), (bmp.height * 0.85f).roundToInt(), true
+                source, (source.width * scale).roundToInt(), (source.height * scale).roundToInt(), true
             )
+            // 縮小會讓細節變軟，縮完補一次銳化（螢幕模式傳 0，不銳化）
             bmp = Sharpen.apply(scaled, sharpen)
         }
+        return searchLower(bmp, targetBytes)
+    }
+
+    /** floor 已放得下：往上找最高、仍在上限內的品質。 */
+    private fun searchHigher(bmp: Bitmap, floorBytes: ByteArray, targetBytes: Long): ByteArray {
+        var best = floorBytes
+        var lo = PREFERRED_MIN_QUALITY + 1
+        var hi = MAX_QUALITY - 1
+        while (lo <= hi) {
+            val mid = (lo + hi) / 2
+            val out = compress(bmp, mid)
+            if (out.size <= targetBytes) { best = out; lo = mid + 1 } else hi = mid - 1
+        }
+        return best
+    }
+
+    /** 已縮到解析度下限：在 [MIN_QUALITY, 偏好下限) 之間找放得下的最高品質，都不行就用最低品質。 */
+    private fun searchLower(bmp: Bitmap, targetBytes: Long): ByteArray {
+        var best: ByteArray? = null
+        var lo = MIN_QUALITY
+        var hi = PREFERRED_MIN_QUALITY - 1
+        while (lo <= hi) {
+            val mid = (lo + hi) / 2
+            val out = compress(bmp, mid)
+            if (out.size <= targetBytes) { best = out; lo = mid + 1 } else hi = mid - 1
+        }
+        return best ?: compress(bmp, MIN_QUALITY)
     }
 
     private fun compress(b: Bitmap, quality: Int): ByteArray {
