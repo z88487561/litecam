@@ -276,9 +276,6 @@ fun CameraScreen(
                 if (s.watermarkEnabled) InfoChip("浮水印")
                 if (s.screenMode) InfoChip("螢幕模式")
             }
-
-            // 縮放按鈕（非全螢幕時浮在取景框下方中央；全螢幕時改放底部控制欄上方，避免被快門列遮住）
-            if (!full) ZoomPill(vm, Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp))
         }
 
         // ---------- 頂部列：閃光燈｜快速設定｜設定 ----------
@@ -333,16 +330,18 @@ fun CameraScreen(
         }
 
         // ---------- 底部：曝光／面板／模式列／快門列 ----------
-        val gradient = if (full)
-            Modifier.background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xAA000000))))
-        else Modifier
+        // 9:16 或全螢幕時，取景框會延伸到底部控制欄後面，所以一律加一層漸層讓文字和按鈕看得清楚
+        // （4:3、1:1 時底下本來就是黑色，漸層看不出來）
+        val gradient = Modifier.background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xAA000000))))
         Column(
             Modifier.align(Alignment.BottomCenter).fillMaxWidth().then(gradient)
                 .navigationBarsPadding().padding(bottom = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            if (full) ZoomPill(vm, Modifier)
+            // 縮放按鈕固定放在底部控制欄最上面（模式列正上方）：
+            // 不論哪種比例都和模式列、快門列在同一個 Column 裡依序排列，不會互相重疊
+            ZoomPill(vm, Modifier)
             // 曝光滑桿（點擊對焦後短暫出現）
             if (ui.showExposure && info.evMax > info.evMin) {
                 Row(
