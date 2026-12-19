@@ -42,23 +42,41 @@ fun GalleryScreen(vm: CameraViewModel, onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var items by remember { mutableStateOf<List<GalleryItem>?>(null) }
-    var viewerIndex by remember { mutableStateOf<Int?>(null) }
-    var openedDirectly by remember { mutableStateOf(false) }
-    var focusIndex by remember { mutableStateOf(0) }          // 回到總覽時要捲動到的照片
+    val initialCached = remember { vm.cachedGallery() }
+    var items by remember { mutableStateOf<List<GalleryItem>?>(initialCached) }
+    var viewerIndex by remember {
+        mutableStateOf<Int?>(
+            if (!initialCached.isNullOrEmpty()) {
+                val last = vm.lastPhotoUri()
+                initialCached.indexOfFirst { it.uri == last }.takeIf { it >= 0 } ?: 0
+            } else null
+        )
+    }
+    var openedDirectly by remember { mutableStateOf(viewerIndex != null) }
+    var focusIndex by remember { mutableStateOf(viewerIndex ?: 0) }          // 回到總覽時要捲動到的照片
     var selecting by remember { mutableStateOf(false) }
     val selected = remember { mutableStateListOf<String>() }  // 已選的 uri 字串
     var confirmDelete by remember { mutableStateOf<List<GalleryItem>?>(null) }
 
     LaunchedEffect(Unit) {
+        val prev = items
         val list = vm.loadGallery()
         items = list
-        if (list.isNotEmpty()) {
-            val last = vm.lastPhotoUri()
-            val idx = list.indexOfFirst { it.uri == last }.takeIf { it >= 0 } ?: 0
-            viewerIndex = idx
-            focusIndex = idx
-            openedDirectly = true
+        if (prev == null) {
+            if (list.isNotEmpty()) {
+                val last = vm.lastPhotoUri()
+                val idx = list.indexOfFirst { it.uri == last }.takeIf { it >= 0 } ?: 0
+                viewerIndex = idx
+                focusIndex = idx
+                openedDirectly = true
+            }
+        } else if (list.isEmpty()) {
+            viewerIndex = null
+            selecting = false
+        } else if (viewerIndex != null) {
+            val currentUri = prev.getOrNull(viewerIndex!!)?.uri
+            val mapped = currentUri?.let { u -> list.indexOfFirst { it.uri == u }.takeIf { it >= 0 } }
+            viewerIndex = mapped ?: viewerIndex!!.coerceIn(0, list.lastIndex)
         }
     }
 

@@ -33,6 +33,7 @@
             android:exported="true"
             android:label="@string/share_compress_label"
             android:theme="@style/Theme.LiteCam"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode"
             android:excludeFromRecents="true">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />

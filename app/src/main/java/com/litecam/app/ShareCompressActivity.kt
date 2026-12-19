@@ -81,8 +81,8 @@ class ShareCompressActivity : ComponentActivity() {
 
     @Composable
     private fun Screen(uris: List<Uri>, settingKb: Int, maxEdge: Int) {
-        val sizes = listOf(100, 200, 300, 400, 500, 800, 1000)
-        var targetKb by remember { mutableIntStateOf(if (settingKb in sizes) settingKb else 400) }
+        val sizes = listOf(100, 200, 300, 400, 500, 800, 1000, 2000)
+        var targetKb by remember { mutableIntStateOf(if (settingKb in sizes) settingKb else 300) }
         var running by remember { mutableStateOf(false) }
         var done by remember { mutableIntStateOf(0) }
         var finished by remember { mutableStateOf(false) }
@@ -101,7 +101,7 @@ class ShareCompressActivity : ComponentActivity() {
             Text("已選 ${uris.size} 張" + if (maxEdge > 0) "・長邊最多 ${maxEdge}px" else "")
 
             if (!running && !finished) {
-                Text("檔案大小上限", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("目標檔案大小（容許 +50 KB）", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(
                     Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -128,7 +128,7 @@ class ShareCompressActivity : ComponentActivity() {
                         }
                     },
                     modifier = Modifier.fillMaxWidth(),
-                ) { Text("壓縮到 ≤ ${if (targetKb >= 1000) "${targetKb / 1000} MB" else "$targetKb KB"}") }
+                ) { Text("壓縮到約 ${if (targetKb >= 1000) "${targetKb / 1000} MB" else "$targetKb KB"}") }
             }
 
             if (running) {
@@ -175,6 +175,7 @@ class ShareCompressActivity : ComponentActivity() {
                 OutputOptions(
                     targetBytes = targetKb * 1024L,
                     maxLongEdge = maxEdge,
+                    sharpen = container.settings.value.sharpenAmount,   // 只有真的縮小時才銳化
                     forceEncode = mime != "image/jpeg",   // PNG／HEIC 等一律轉成 JPEG
                 ),
             )

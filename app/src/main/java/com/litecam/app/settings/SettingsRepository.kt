@@ -39,9 +39,11 @@ class SettingsRepository(context: Context) {
         set(v) { sp.edit().putString("lastPhotoUri", v).apply() }
 
     fun update(block: (CameraSettings) -> CameraSettings) {
-        val n = block(_flow.value)
+        val old = _flow.value
+        val n = block(old)
+        if (n == old) return
         _flow.value = n
-        write(n)
+        write(old, n)
     }
 
     private inline fun <reified E : Enum<E>> enumOf(key: String, def: E): E {
@@ -60,14 +62,14 @@ class SettingsRepository(context: Context) {
             grid = enumOf("grid", d.grid),
             levelEnabled = sp.getBoolean("level", d.levelEnabled),
             focusBeforeShot = sp.getBoolean("focusBeforeShot", d.focusBeforeShot),
-            autoLensSwitch = sp.getBoolean("autoLens", d.autoLensSwitch),
-            selectedLensId = sp.getString("lensId", null),
+            qualityFirst = sp.getBoolean("qualityFirst", d.qualityFirst),
             volumeKey = enumOf("volumeKey", d.volumeKey),
             shutterSound = enumOf("shutterSound", d.shutterSound),
             shutterVolume = sp.getFloat("shutterVolume", d.shutterVolume),
             targetSizeKb = sp.getInt("targetSizeKb", d.targetSizeKb),
             maxLongEdge = sp.getInt("maxLongEdge", d.maxLongEdge),
             alsoSaveOriginal = sp.getBoolean("alsoOriginal", d.alsoSaveOriginal),
+            sharpenAmount = sp.getFloat("sharpenAmount", d.sharpenAmount),
             saveTreeUri = sp.getString("treeUri", null),
             themeMode = enumOf("theme", d.themeMode),
             leftHanded = sp.getBoolean("leftHanded", d.leftHanded),
@@ -81,6 +83,12 @@ class SettingsRepository(context: Context) {
             tlCount = sp.getInt("tlCount", d.tlCount),
             tlDurationMin = sp.getInt("tlDurationMin", d.tlDurationMin),
             tlLockParams = sp.getBoolean("tlLockParams", d.tlLockParams),
+            leMode = enumOf("leMode", d.leMode),
+            leTrailIntervalSec = sp.getInt("leTrailIntervalSec", d.leTrailIntervalSec),
+            leTrailDurationMin = sp.getInt("leTrailDurationMin", d.leTrailDurationMin),
+            leStaticCount = sp.getInt("leStaticCount", d.leStaticCount),
+            leStaticIntervalMs = sp.getInt("leStaticIntervalMs", d.leStaticIntervalMs),
+            leLockParams = sp.getBoolean("leLockParams", d.leLockParams),
             sceneMode = enumOf("sceneMode", d.sceneMode),
             groupFolders = sp.getBoolean("groupFolders", d.groupFolders),
             screenMode = sp.getBoolean("screenMode", d.screenMode),
@@ -91,44 +99,68 @@ class SettingsRepository(context: Context) {
         )
     }
 
-    private fun write(s: CameraSettings) {
-        sp.edit()
-            .putBoolean("useFront", s.useFrontCamera)
-            .putString("aspect", s.aspect.name)
-            .putString("flash", s.flash.name)
-            .putInt("timerSec", s.timerSec)
-            .putBoolean("burst", s.burst)
-            .putString("grid", s.grid.name)
-            .putBoolean("level", s.levelEnabled)
-            .putBoolean("focusBeforeShot", s.focusBeforeShot)
-            .putBoolean("autoLens", s.autoLensSwitch)
-            .putString("lensId", s.selectedLensId)
-            .putString("volumeKey", s.volumeKey.name)
-            .putString("shutterSound", s.shutterSound.name)
-            .putFloat("shutterVolume", s.shutterVolume)
-            .putInt("targetSizeKb", s.targetSizeKb)
-            .putInt("maxLongEdge", s.maxLongEdge)
-            .putBoolean("alsoOriginal", s.alsoSaveOriginal)
-            .putString("treeUri", s.saveTreeUri)
-            .putString("theme", s.themeMode.name)
-            .putBoolean("leftHanded", s.leftHanded)
-            .putString("filterId", s.filterId)
-            .putFloat("filterStrength", s.filterStrength)
-            .putString("lutId", s.lutId)
-            .putFloat("lutStrength", s.lutStrength)
-            .putBoolean("frontMirror", s.frontMirror)
-            .putInt("tlIntervalSec", s.tlIntervalSec)
-            .putString("tlLimit", s.tlLimit.name)
-            .putInt("tlCount", s.tlCount)
-            .putInt("tlDurationMin", s.tlDurationMin)
-            .putBoolean("tlLockParams", s.tlLockParams)
-            .putString("sceneMode", s.sceneMode.name)
-            .putBoolean("groupFolders", s.groupFolders)
-            .putBoolean("screenMode", s.screenMode)
-            .putBoolean("wmEnabled", s.watermarkEnabled)
-            .putBoolean("wmTime", s.watermarkTime)
-            .putString("wmText", s.watermarkText)
-            .putString("wmPos", s.watermarkPos.name)
-            .apply()
+    /** 只寫入有變動的欄位（拖曳滑桿時不必每次重寫整份設定）。 */
+    private fun write(old: CameraSettings, new: CameraSettings) {
+        val before = entries(old)
+        val editor = sp.edit()
+        var dirty = false
+        for ((key, value) in entries(new)) {
+            if (before[key] == value) continue
+            dirty = true
+            when (value) {
+                null -> editor.remove(key)
+                is Boolean -> editor.putBoolean(key, value)
+                is Int -> editor.putInt(key, value)
+                is Float -> editor.putFloat(key, value)
+                is String -> editor.putString(key, value)
+                else -> error("unsupported setting type for $key")
+            }
+        }
+        if (dirty) editor.apply()
     }
+
+    private fun entries(s: CameraSettings): Map<String, Any?> = mapOf(
+        "useFront" to s.useFrontCamera,
+        "aspect" to s.aspect.name,
+        "flash" to s.flash.name,
+        "timerSec" to s.timerSec,
+        "burst" to s.burst,
+        "grid" to s.grid.name,
+        "level" to s.levelEnabled,
+        "focusBeforeShot" to s.focusBeforeShot,
+        "qualityFirst" to s.qualityFirst,
+        "volumeKey" to s.volumeKey.name,
+        "shutterSound" to s.shutterSound.name,
+        "shutterVolume" to s.shutterVolume,
+        "targetSizeKb" to s.targetSizeKb,
+        "maxLongEdge" to s.maxLongEdge,
+        "alsoOriginal" to s.alsoSaveOriginal,
+        "sharpenAmount" to s.sharpenAmount,
+        "treeUri" to s.saveTreeUri,
+        "theme" to s.themeMode.name,
+        "leftHanded" to s.leftHanded,
+        "filterId" to s.filterId,
+        "filterStrength" to s.filterStrength,
+        "lutId" to s.lutId,
+        "lutStrength" to s.lutStrength,
+        "frontMirror" to s.frontMirror,
+        "tlIntervalSec" to s.tlIntervalSec,
+        "tlLimit" to s.tlLimit.name,
+        "tlCount" to s.tlCount,
+        "tlDurationMin" to s.tlDurationMin,
+        "tlLockParams" to s.tlLockParams,
+        "leMode" to s.leMode.name,
+        "leTrailIntervalSec" to s.leTrailIntervalSec,
+        "leTrailDurationMin" to s.leTrailDurationMin,
+        "leStaticCount" to s.leStaticCount,
+        "leStaticIntervalMs" to s.leStaticIntervalMs,
+        "leLockParams" to s.leLockParams,
+        "sceneMode" to s.sceneMode.name,
+        "groupFolders" to s.groupFolders,
+        "screenMode" to s.screenMode,
+        "wmEnabled" to s.watermarkEnabled,
+        "wmTime" to s.watermarkTime,
+        "wmText" to s.watermarkText,
+        "wmPos" to s.watermarkPos.name,
+    )
 }

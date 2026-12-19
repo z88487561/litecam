@@ -6,7 +6,6 @@ import android.hardware.camera2.CameraManager
 import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.CameraInfo
-import androidx.camera.core.CameraSelector
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -15,8 +14,8 @@ import kotlin.math.roundToInt
  * 列舉後置鏡頭並換算相對倍率。
  *
  * S25U 實測：availableCameraInfos 只回傳超廣角與主鏡頭；望遠鏡頭只存在於「邏輯鏡頭」之下。
- * 所以這裡改為：展開每顆邏輯鏡頭的 physicalCameraIds（0.5× / 1× / 3× / 5×），
- * 鎖定時用 CameraSelector.Builder.setPhysicalCameraId() 指定實體鏡頭。
+ * 所以這裡展開每顆邏輯鏡頭的 physicalCameraIds（0.5× / 1× / 3× / 5×）只用來決定倍率按鈕；
+ * 實際切換鏡頭由系統依縮放倍率自動處理（鎖定單一鏡頭的功能已移除）。
  */
 @OptIn(ExperimentalCamera2Interop::class)
 object LensManager {
@@ -78,30 +77,6 @@ object LensManager {
     /** <2× 取 0.5 的倍數，≥2× 取整數（4.6× → 5×）。 */
     private fun roundHint(x: Float): Float =
         if (x >= 2f) x.roundToInt().toFloat() else (x * 2f).roundToInt() / 2f
-
-    fun mainLensId(lenses: List<LensOption>): String? =
-        lenses.minByOrNull { abs(it.zoomHint - 1f) }?.id
-
-    /** 依序嘗試的 selector：先用實體鏡頭 id，再用 CameraX 可見的 id 過濾。 */
-    fun selectorsFor(lens: LensOption): List<CameraSelector> = buildList {
-        if (lens.physicalOfLogical) {
-            add(
-                CameraSelector.Builder()
-                    .requireLensFacing(CameraSelector.LENS_FACING_BACK)
-                    .setPhysicalCameraId(lens.id)
-                    .build()
-            )
-        }
-        if (lens.standalone) add(selectorFor(lens.id))
-    }
-
-    fun selectorFor(id: String): CameraSelector =
-        CameraSelector.Builder()
-            .requireLensFacing(CameraSelector.LENS_FACING_BACK)
-            .addCameraFilter { infos ->
-                infos.filter { Camera2CameraInfo.from(it).cameraId == id }
-            }
-            .build()
 
     /** 除錯用：列出每顆相機與其實體鏡頭的原始參數。 */
     fun diagnostics(context: Context): String = runCatching {

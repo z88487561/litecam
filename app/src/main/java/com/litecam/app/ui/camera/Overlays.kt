@@ -6,6 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -18,8 +19,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 import com.litecam.app.sensor.LevelState
 import com.litecam.app.settings.GridMode
 
@@ -71,10 +75,10 @@ fun LevelOverlay(state: LevelState, modifier: Modifier = Modifier) {
 @Composable
 fun FocusRing(center: Offset, modifier: Modifier = Modifier) {
     val r = 36.dp
+    val rPx = with(LocalDensity.current) { r.toPx() }
     Box(
         modifier
-            .padding(start = with(androidx.compose.ui.platform.LocalDensity.current) { center.x.toDp() - r },
-                top = with(androidx.compose.ui.platform.LocalDensity.current) { center.y.toDp() - r })
+            .offset { IntOffset((center.x - rPx).roundToInt(), (center.y - rPx).roundToInt()) }
             .size(r * 2)
             .border(2.dp, Accent, CircleShape)
     )

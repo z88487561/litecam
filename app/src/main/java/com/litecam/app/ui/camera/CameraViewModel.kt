@@ -21,12 +21,15 @@ import com.litecam.app.camera.CameraConfig
 import com.litecam.app.camera.FlashSetting
 import com.litecam.app.capture.AspectCropProcessor
 import com.litecam.app.capture.FilterProcessor
+import com.litecam.app.capture.LongExposureCombiner
+import com.litecam.app.capture.LongExposureMode
 import com.litecam.app.capture.LutProcessor
 import com.litecam.app.capture.MirrorProcessor
 import com.litecam.app.filter.LutRepository
 import com.litecam.app.capture.GroupInfo
 import com.litecam.app.capture.OutputOptions
 import com.litecam.app.capture.ScreenModeProcessor
+import com.litecam.app.capture.SizeReducer
 import com.litecam.app.capture.WatermarkProcessor
 import com.litecam.app.capture.WatermarkText
 import com.litecam.app.capture.PhotoProcessor
@@ -71,6 +74,7 @@ import java.util.concurrent.atomic.AtomicInteger
 enum class CameraMode(val label: String) {
     TIMELAPSE("縮時"),
     PHOTO("相機"),
+    LONG_EXPOSURE("長曝光"),
 }
 
 /** 間隔攝影狀態。total=0 表示不限張數。 */
@@ -80,6 +84,16 @@ data class TimelapseState(
     val total: Int = 0,
     val elapsedMs: Long = 0,
     val nextInMs: Long = 0,
+)
+
+/** 長曝光狀態。total=0 表示手動停止。 */
+data class LongExposureState(
+    val running: Boolean = false,
+    val processing: Boolean = false,
+    val mode: LongExposureMode = LongExposureMode.LIGHT_TRAILS,
+    val taken: Int = 0,
+    val total: Int = 0,
+    val elapsedMs: Long = 0,
 )
 
 data class CameraUiState(
@@ -95,12 +109,15 @@ data class CameraUiState(
     /** 本次使用期間用過 LUT：GPU 管線保持掛著，之後在 LUT／無 LUT 間切換就不必重新綁定（避免閃一下）。 */
     val lutEffectAttached: Boolean = false,
     val tl: TimelapseState = TimelapseState(),
+    val le: LongExposureState = LongExposureState(),
     val mode: CameraMode = CameraMode.PHOTO,
     /** 疊圖對位：固定的參考照片（開啟疊圖當下的最後一張）。 */
     val ghost: Bitmap? = null,
     /** 0 = 關；1/2/3 = 30%/50%/70% 不透明度。 */
     val ghostLevel: Int = 0,
-)
+) {
+    val busyRecording: Boolean get() = tl.running || le.running || le.processing
+}
 
 class CameraViewModel(private val app: App) : ViewModel() {
     private val c = app.container
@@ -131,6 +148,8 @@ class CameraViewModel(private val app: App) : ViewModel() {
     private val saveQueue = Channel<SaveJob>(Channel.UNLIMITED)
     private var tlJob: Job? = null
     @Volatile private var tlStopReason: String? = null
+    private var leJob: Job? = null
+    @Volatile private var leStopReason: String? = null
     private val counter = AtomicInteger(0)
     private var countdownJob: Job? = null
     private var singleCaptureJob: Job? = null
@@ -140,14 +159,18 @@ class CameraViewModel(private val app: App) : ViewModel() {
     private var exposureHideJob: Job? = null
     @Volatile private var inSettings = false
     @Volatile private var fullAspectRatio = 9f / 16f
+    @Volatile private var galleryCache: List<GalleryItem>? = null
+    @Volatile private var galleryCacheTreeUri: String? = null
 
     init {
         // 匯入過的 LUT 清單
         viewModelScope.launch(Dispatchers.IO) { refreshLuts() }
 
-        // 清掉上次殘留的拍照暫存檔
+        // 清掉上次殘留的拍照／分享壓縮／長曝光暫存檔
         viewModelScope.launch(Dispatchers.IO) {
-            app.cacheDir.listFiles { f -> f.name.startsWith("cap_") }?.forEach { it.delete() }
+            app.cacheDir.listFiles { f ->
+                f.name.startsWith("cap_") || f.name.startsWith("share_") || f.name.startsWith("le_")
+            }?.forEach { it.delete() }
         }
 
         // LUT 設定變更 → 更新 GPU 預覽用的 LUT
@@ -159,14 +182,16 @@ class CameraViewModel(private val app: App) : ViewModel() {
             }
         }
 
-        // 存檔 worker：拍照與壓縮/寫檔分開，連拍時不會被存檔卡住
-        viewModelScope.launch(Dispatchers.IO) {
-            for (job in saveQueue) {
-                runCatching { saveOne(job) }.onFailure {
-                    Log.e(TAG, "save failed", it)
-                    postMessage("存檔失敗：${it.message}")
+        // 存檔 worker：拍照與壓縮/寫檔分開，連拍時不會被存檔卡住；兩個 worker 並行處理
+        repeat(SAVE_WORKERS) {
+            viewModelScope.launch(Dispatchers.IO) {
+                for (job in saveQueue) {
+                    runCatching { saveOne(job) }.onFailure {
+                        Log.e(TAG, "save failed", it)
+                        postMessage("存檔失敗：${it.message}")
+                    }
+                    _ui.update { it.copy(pendingSaves = (it.pendingSaves - 1).coerceAtLeast(0)) }
                 }
-                _ui.update { it.copy(pendingSaves = (it.pendingSaves - 1).coerceAtLeast(0)) }
             }
         }
     }
@@ -191,11 +216,6 @@ class CameraViewModel(private val app: App) : ViewModel() {
                 owner, pv,
                 CameraConfig(
                     front = s.useFrontCamera,
-                    aspect = AspectMode.R4_3,
-                    fullRatio = Rational(3, 4),
-                    // 鎖定鏡頭在 S25U 上無法可靠運作（實體鏡頭資料不正確），先一律使用自動切換
-                    autoLensSwitch = true,
-                    lensId = s.selectedLensId,
                     targetLongEdge = if (s.alsoSaveOriginal) 0 else s.maxLongEdge,
                     flash = if (s.useFrontCamera && s.flash == FlashSetting.TORCH) FlashSetting.OFF else s.flash,
                     // 之後會縮圖／重新壓縮：先用 100 輸出，最後只留一次有損壓縮
@@ -205,14 +225,26 @@ class CameraViewModel(private val app: App) : ViewModel() {
                         else -> 92
                     },
                     useLutEffect = s.lutId != null || _ui.value.lutEffectAttached,
+                    qualityFirst = s.qualityFirst,
                 )
             )
-            // 縮時中若相機被重新綁定（例如自救），重新套用鎖定
-            if (_ui.value.tl.running && s.tlLockParams) camera.setCaptureLock(true)
+            // 縮時／長曝光進行中若相機被重新綁定（例如自救），重新套用鎖定
+            if ((_ui.value.tl.running && s.tlLockParams) || (_ui.value.le.running && s.leLockParams)) {
+                camera.setCaptureLock(true)
+            }
         } catch (e: Exception) {
             Log.e(TAG, "bind failed", e)
             postMessage("相機啟動失敗")
         }
+    }
+
+    /** 進入相簿等非取景頁面時主動釋放相機資源，降低發熱與耗電。 */
+    fun releaseCamera() {
+        countdownJob?.cancel()
+        burstJob?.cancel()
+        singleCaptureJob?.cancel()   // 避免相機關掉後才失敗，誤顯示「拍攝失敗」
+        _ui.update { it.copy(countdown = 0) }
+        camera.unbind()
     }
 
     fun setFullAspectRatio(ratio: Rational) {
@@ -239,7 +271,6 @@ class CameraViewModel(private val app: App) : ViewModel() {
     fun zoomBy(f: Float) = camera.zoomBy(f)
     fun setZoom(r: Float) = camera.setZoomRatio(r)
 
-    fun selectLens(id: String) = update { it.copy(selectedLensId = id) }
     fun toggleCamera() = update { it.copy(useFrontCamera = !it.useFrontCamera) }
 
     fun cycleFlash() {
@@ -311,10 +342,12 @@ class CameraViewModel(private val app: App) : ViewModel() {
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val id = c.luts.import(uri)
+                val lut = c.luts.load(id)
                 refreshLuts()
                 withContext(Dispatchers.Main) {
                     _ui.update { it.copy(lutEffectAttached = true) }
                     update { it.copy(lutId = id, lutStrength = 1f) }
+                    camera.setLut(lut, 1f)
                 }
                 postMessage("已匯入 LUT：${Filters.label(id)}")
             } catch (e: Exception) {
@@ -347,7 +380,7 @@ class CameraViewModel(private val app: App) : ViewModel() {
 
     // ---------- 拍照 ----------
     fun setMode(m: CameraMode) {
-        if (_ui.value.tl.running) return
+        if (_ui.value.busyRecording) return
         if (m != _ui.value.mode) stopBurst()
         _ui.update { it.copy(mode = m) }
     }
@@ -358,7 +391,13 @@ class CameraViewModel(private val app: App) : ViewModel() {
             if (_ui.value.tl.running) stopTimelapse() else startTimelapse()
             return
         }
-        if (_ui.value.tl.running) return
+        // 長曝光模式：快門鍵 = 開始／完成並合成
+        if (_ui.value.mode == CameraMode.LONG_EXPOSURE) {
+            if (_ui.value.le.processing) return
+            if (_ui.value.le.running) stopLongExposure() else startLongExposure()
+            return
+        }
+        if (_ui.value.busyRecording) return
         // 只有「倒數中」再按一次才是取消；拍攝中的照片不會被取消
         if (countdownJob?.isActive == true) {
             countdownJob?.cancel()
@@ -407,7 +446,7 @@ class CameraViewModel(private val app: App) : ViewModel() {
     }
 
     fun startBurst() {
-        if (_ui.value.tl.running || _ui.value.mode != CameraMode.PHOTO || settingsRepo.value.timerSec > 0) return
+        if (_ui.value.busyRecording || _ui.value.mode != CameraMode.PHOTO || settingsRepo.value.timerSec > 0) return
         if (burstJob?.isActive == true) return
         burstJob = viewModelScope.launch {
             var n = 0
@@ -553,11 +592,202 @@ class CameraViewModel(private val app: App) : ViewModel() {
 
     fun stopTimelapse() { tlJob?.cancel() }
 
-    /** App 離開前景（相機會被系統停掉）：停止縮時。 */
+    // ---------- 長曝光（星軌／消除移動物）----------
+    fun startLongExposure() {
+        if (leJob?.isActive == true || _ui.value.le.processing || _ui.value.tl.running) return
+        countdownJob?.cancel(); burstJob?.cancel()
+        val s = settingsRepo.value
+        val aspectRatio = captureAspectRatio(s)
+        val totalCount = if (s.leMode == LongExposureMode.STATIC_ONLY) s.leStaticCount else 0
+        val maxDurationMs = if (s.leMode == LongExposureMode.LIGHT_TRAILS && s.leTrailDurationMin > 0) {
+            s.leTrailDurationMin * 60_000L
+        } else 0L
+        val intervalMs = if (s.leMode == LongExposureMode.LIGHT_TRAILS) {
+            s.leTrailIntervalSec * 1000L
+        } else {
+            s.leStaticIntervalMs.toLong()
+        }
+        val takenAt = System.currentTimeMillis()
+
+        leJob = viewModelScope.launch {
+            val t0 = SystemClock.elapsedRealtime()
+            _ui.update {
+                it.copy(le = LongExposureState(running = true, mode = s.leMode, total = totalCount))
+            }
+            camera.setFlash(FlashSetting.OFF)
+            if (s.leLockParams) camera.setCaptureLock(true)
+
+            val clockJob = launch {
+                while (isActive) {
+                    val elapsed = SystemClock.elapsedRealtime() - t0
+                    _ui.update { it.copy(le = it.le.copy(elapsedMs = elapsed)) }
+                    delay(250)
+                }
+            }
+
+            var accPixels: IntArray? = null
+            var baseW = 0
+            var baseH = 0
+            val frameFiles = mutableListOf<File>()
+            var taken = 0
+            var fails = 0
+            var reason = ""
+
+            try {
+                while (isActive) {
+                    if (totalCount > 0 && taken >= totalCount) { reason = "已完成"; break }
+                    if (maxDurationMs > 0 && SystemClock.elapsedRealtime() - t0 >= maxDurationMs) {
+                        reason = "已達時間上限"; break
+                    }
+
+                    val frameFile = withContext(NonCancellable) {
+                        captureMutex.withLock {
+                            try {
+                                val f = withTimeout(CAPTURE_TIMEOUT_MS) { camera.capture() }
+                                consecutiveFailures = 0
+                                f
+                            } catch (e: TimeoutCancellationException) {
+                                Log.e(TAG, "long exposure capture timeout", e)
+                                postMessage("拍攝逾時，已重新啟動相機")
+                                recoverCamera()
+                                null
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                Log.e(TAG, "long exposure capture failed", e)
+                                null
+                            }
+                        }
+                    }
+
+                    if (frameFile == null) {
+                        if (++fails >= 5) { reason = "連續拍攝失敗"; break }
+                        delay(200)
+                        continue
+                    }
+
+                    withContext(Dispatchers.Default + NonCancellable) {
+                        var bmp = SizeReducer.decodeOriented(frameFile, s.maxLongEdge)
+                        try {
+                            for (p in preCropProcessors(s, aspectRatio)) {
+                                val next = p.process(bmp)
+                                if (next !== bmp) bmp.recycle()
+                                bmp = next
+                            }
+                            if (baseW == 0) {
+                                baseW = bmp.width
+                                baseH = bmp.height
+                            } else if (bmp.width != baseW || bmp.height != baseH) {
+                                val aligned = Bitmap.createScaledBitmap(bmp, baseW, baseH, true)
+                                if (aligned !== bmp) bmp.recycle()
+                                bmp = aligned
+                            }
+
+                            if (s.leMode == LongExposureMode.LIGHT_TRAILS) {
+                                val px = IntArray(baseW * baseH)
+                                bmp.getPixels(px, 0, baseW, 0, 0, baseW, baseH)
+                                val acc = accPixels
+                                if (acc == null) accPixels = px
+                                else LongExposureCombiner.lightenInPlace(acc, px)
+                            } else {
+                                val cachedFrame = File.createTempFile("le_frame_", ".raw", app.cacheDir)
+                                LongExposureCombiner.writeRawFrame(cachedFrame, bmp)
+                                frameFiles += cachedFrame
+                            }
+                        } finally {
+                            bmp.recycle()
+                            frameFile.delete()
+                        }
+                    }
+
+                    taken++
+                    fails = 0
+                    _ui.update { it.copy(le = it.le.copy(taken = taken)) }
+
+                    if (totalCount > 0 && taken >= totalCount) { reason = "已完成"; break }
+                    if (intervalMs > 0) {
+                        val waitEnd = SystemClock.elapsedRealtime() + intervalMs
+                        while (isActive) {
+                            val rem = waitEnd - SystemClock.elapsedRealtime()
+                            if (rem <= 0) break
+                            if (maxDurationMs > 0 && SystemClock.elapsedRealtime() - t0 >= maxDurationMs) break
+                            delay(minOf(rem, 250L))
+                        }
+                    }
+                }
+            } finally {
+                clockJob.cancel()
+                withContext(NonCancellable) {
+                    camera.setCaptureLock(false)
+                    camera.setFlash(settingsRepo.value.flash)
+                    if (taken > 0) {
+                        _ui.update { it.copy(le = it.le.copy(running = false, processing = true)) }
+                        try {
+                            val combined = withContext(Dispatchers.Default) {
+                                if (s.leMode == LongExposureMode.LIGHT_TRAILS) {
+                                    Bitmap.createBitmap(baseW, baseH, Bitmap.Config.ARGB_8888).apply {
+                                        setPixels(accPixels!!, 0, baseW, 0, 0, baseW, baseH)
+                                    }
+                                } else {
+                                    LongExposureCombiner.medianRawFiles(frameFiles, baseW, baseH)
+                                }
+                            }
+                            accPixels = null
+                            val bytes = withContext(Dispatchers.Default) {
+                                c.pipeline.processBitmap(
+                                    combined,
+                                    OutputOptions(
+                                        targetBytes = if (s.targetSizeKb > 0) s.targetSizeKb * 1024L else 0L,
+                                        maxLongEdge = 0,
+                                        sharpen = 0f,
+                                    ),
+                                    finishProcessors(s, takenAt),
+                                )
+                            }
+                            val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(takenAt))
+                            val folder = if (s.groupFolders) settingsRepo.groups.claim(today()) else null
+                            val saved = withContext(Dispatchers.IO) {
+                                c.saver.save(bytes, "LE_${stamp}.jpg", s.saveTreeUri, folder)
+                            }
+                            onPhotoSaved(saved, "LE_${stamp}.jpg", bytes.size.toLong(), folder, s)
+                            settingsRepo.lastPhotoUri = saved.uri.toString()
+                            loadThumb(saved.uri)
+                            val label = if (s.leMode == LongExposureMode.LIGHT_TRAILS) "星軌／光軌" else "消除移動物"
+                            val extra = if (saved.usedFallback) "（已改存至 DCIM/LiteCam）" else ""
+                            postMessage("長曝光完成（$label・共 $taken 張）$extra")
+                        } catch (e: Exception) {
+                            Log.e(TAG, "long exposure save failed", e)
+                            postMessage("長曝光存檔失敗：${e.message}")
+                        } finally {
+                            frameFiles.forEach { it.delete() }
+                        }
+                    } else {
+                        frameFiles.forEach { it.delete() }
+                        val why = leStopReason ?: reason
+                        postMessage("長曝光取消：尚未拍到畫面" + if (why.isNotEmpty()) "（$why）" else "")
+                    }
+                    leStopReason = null
+                    _ui.update { it.copy(le = LongExposureState()) }
+                }
+            }
+        }
+    }
+
+    fun stopLongExposure() { leJob?.cancel() }
+
+    /** App 離開前景（相機會被系統停掉）：停止縮時與長曝光（已拍到的長曝光畫面仍會合成存檔）。 */
     fun onAppStopped() {
+        // 倒數與連拍：相機即將被系統停掉，倒數結束後拍照只會失敗
+        countdownJob?.cancel()
+        burstJob?.cancel()
+        _ui.update { it.copy(countdown = 0) }
         if (_ui.value.tl.running) {
             tlStopReason = "App 離開前景"
             tlJob?.cancel()
+        }
+        if (_ui.value.le.running) {
+            leStopReason = "App 離開前景"
+            leJob?.cancel()
         }
     }
 
@@ -570,7 +800,7 @@ class CameraViewModel(private val app: App) : ViewModel() {
     /** 回傳 true 表示已處理（Activity 要吃掉按鍵，避免系統音量條跳出）。 */
     fun onVolumeKeyDown(up: Boolean, repeat: Int): Boolean {
         if (inSettings) return false
-        if (_ui.value.tl.running) return true     // 縮時中吃掉音量鍵，避免誤觸（要停止請按畫面上的停止）
+        if (_ui.value.busyRecording) return true     // 縮時／長曝光中吃掉音量鍵，避免誤觸
         val s = settingsRepo.value
         return when (s.volumeKey) {
             VolumeKeyAction.OFF -> false
@@ -599,7 +829,7 @@ class CameraViewModel(private val app: App) : ViewModel() {
         val tmp = job.file
         val s = job.settings
         val name = job.name ?: run {
-            val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+            val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(job.takenAt))
             "LC_${stamp}_${"%03d".format(counter.incrementAndGet() % 1000)}"
         }
         try {
@@ -614,38 +844,46 @@ class CameraViewModel(private val app: App) : ViewModel() {
                 }
             }
             // 套用「拍攝當下」的濾鏡設定（存檔排隊期間改設定也不會影響這張）
-            val perShot: List<PhotoProcessor> = buildList {
-                job.aspectRatio?.let { add(AspectCropProcessor(it)) }
-                if (s.useFrontCamera && s.frontMirror) add(MirrorProcessor())
-                if (s.lutId != null && s.lutStrength > 0f) {
-                    c.luts.load(s.lutId)?.let { add(LutProcessor(it, s.lutStrength)) }
-                }
-                if (s.filterId != null && s.filterStrength > 0f) add(FilterProcessor(s.filterId, s.filterStrength))
-                // 螢幕模式：濾掉螢幕像素格線（在浮水印之前，浮水印文字才不會被濾掉）
-                if (s.screenMode) add(ScreenModeProcessor())
-                // 浮水印放最後：在最終尺寸上繪製，不會被鏡像、裁切或濾鏡影響
-                if (s.watermarkEnabled) {
-                    val lines = WatermarkText.lines(s.watermarkTime, s.watermarkText, job.takenAt)
-                    if (lines.isNotEmpty()) add(WatermarkProcessor(lines, s.watermarkPos))
-                }
-            }
+            val perShot = preCropProcessors(s, job.aspectRatio) + finishProcessors(s, job.takenAt)
             val bytes = c.pipeline.process(
                 tmp,
                 OutputOptions(
                     targetBytes = if (s.targetSizeKb > 0) s.targetSizeKb * 1024L else 0L,
                     maxLongEdge = s.maxLongEdge,
                     // 螢幕模式不銳化：銳化會把螢幕格線和摩爾紋一起放大
-                    sharpen = if (s.screenMode) 0f else 0.4f,
+                    sharpen = if (s.screenMode) 0f else s.sharpenAmount,
+                    // 相機端已縮到目標解析度時 PhotoPipeline 不會判定「有縮圖」，所以拍照一律銳化
+                    alwaysSharpen = true,
                 ),
                 perShot
             )
             val saved = c.saver.save(bytes, "$name.jpg", s.saveTreeUri, job.folder)
+            onPhotoSaved(saved, "$name.jpg", bytes.size.toLong(), job.folder, s)
             settingsRepo.lastPhotoUri = saved.uri.toString()
             loadThumb(saved.uri)
             if (saved.usedFallback) notices += "照片已改存至 DCIM/LiteCam"
             if (notices.isNotEmpty()) postMessage(notices.distinct().joinToString("；"))
         } finally {
             tmp.delete()
+        }
+    }
+
+    private fun preCropProcessors(s: CameraSettings, aspectRatio: Float?): List<PhotoProcessor> = buildList {
+        aspectRatio?.let { add(AspectCropProcessor(it, matchOrientation = true)) }
+        if (s.useFrontCamera && s.frontMirror) add(MirrorProcessor())
+    }
+
+    private fun finishProcessors(s: CameraSettings, takenAt: Long): List<PhotoProcessor> = buildList {
+        if (s.lutId != null && s.lutStrength > 0f) {
+            c.luts.load(s.lutId)?.let { add(LutProcessor(it, s.lutStrength)) }
+        }
+        if (s.filterId != null && s.filterStrength > 0f) add(FilterProcessor(s.filterId, s.filterStrength))
+        // 螢幕模式：濾掉螢幕像素格線（在浮水印之前，浮水印文字才不會被濾掉）
+        if (s.screenMode) add(ScreenModeProcessor())
+        // 浮水印放最後：在最終尺寸上繪製，不會被鏡像、裁切或濾鏡影響
+        if (s.watermarkEnabled) {
+            val lines = WatermarkText.lines(s.watermarkTime, s.watermarkText, takenAt)
+            if (lines.isNotEmpty()) add(WatermarkProcessor(lines, s.watermarkPos))
         }
     }
 
@@ -677,17 +915,44 @@ class CameraViewModel(private val app: App) : ViewModel() {
     }
 
     // ---------- 相簿 ----------
+    fun cachedGallery(): List<GalleryItem>? =
+        if (galleryCacheTreeUri == settingsRepo.value.saveTreeUri) galleryCache else null
+
+    fun invalidateGalleryCache() { galleryCache = null }
+
+    /** 存檔後把新照片直接插進相簿快取最前面，開啟相簿時不會先看到空白／轉圈。 */
+    @Synchronized
+    private fun onPhotoSaved(saved: com.litecam.app.capture.SaveResult, name: String, bytes: Long, folder: String?, s: CameraSettings) {
+        val cache = galleryCache
+        if (cache == null || galleryCacheTreeUri != s.saveTreeUri) return
+        val sub = folder?.takeIf { it.isNotEmpty() }
+        val inCustomFolder = s.saveTreeUri != null && !saved.usedFallback
+        val label = if (inCustomFolder) {
+            if (sub == null) "自訂資料夾" else "自訂資料夾/$sub"
+        } else {
+            "DCIM/LiteCam/" + (sub?.plus("/") ?: "")
+        }
+        galleryCache = listOf(GalleryItem(saved.uri, name, System.currentTimeMillis(), bytes, label)) + cache
+    }
+
     suspend fun loadGallery(): List<GalleryItem> = withContext(Dispatchers.IO) {
-        c.gallery.list(settingsRepo.value.saveTreeUri)
+        val tree = settingsRepo.value.saveTreeUri
+        c.gallery.list(tree).also {
+            galleryCacheTreeUri = tree
+            galleryCache = it
+        }
     }
 
     /** 刪除一張；若刪的是最新一張，縮圖改成下一張。 */
     suspend fun deletePhoto(item: GalleryItem): Boolean = withContext(Dispatchers.IO) {
         val ok = c.gallery.delete(item)
-        if (ok && settingsRepo.lastPhotoUri == item.uri.toString()) {
-            val next = c.gallery.list(settingsRepo.value.saveTreeUri).firstOrNull()
-            settingsRepo.lastPhotoUri = next?.uri?.toString()
-            if (next != null) loadThumb(next.uri) else _ui.update { it.copy(thumb = null) }
+        if (ok) {
+            galleryCache = galleryCache?.filterNot { it.uri == item.uri }
+            if (settingsRepo.lastPhotoUri == item.uri.toString()) {
+                val next = (galleryCache ?: c.gallery.list(settingsRepo.value.saveTreeUri)).firstOrNull()
+                settingsRepo.lastPhotoUri = next?.uri?.toString()
+                if (next != null) loadThumb(next.uri) else _ui.update { it.copy(thumb = null) }
+            }
         }
         ok
     }
@@ -747,7 +1012,8 @@ class CameraViewModel(private val app: App) : ViewModel() {
     companion object {
         private const val TAG = "LiteCam"
         private const val MAX_BURST = 30
-        private const val MAX_PENDING_SAVES = 4
+        private const val MAX_PENDING_SAVES = 6
+        private const val SAVE_WORKERS = 2
         private const val CAPTURE_TIMEOUT_MS = 10_000L
 
         val Factory = viewModelFactory {

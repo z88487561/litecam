@@ -2,6 +2,7 @@ package com.litecam.app.settings
 
 import com.litecam.app.camera.AspectMode
 import com.litecam.app.camera.FlashSetting
+import com.litecam.app.capture.LongExposureMode
 
 enum class GridMode(val label: String) { OFF("關閉"), THIRDS("九宮格"), CENTER("中心十字") }
 enum class VolumeKeyAction(val label: String) { SHUTTER("快門"), ZOOM("縮放"), OFF("無動作") }
@@ -31,19 +32,20 @@ data class CameraSettings(
     val levelEnabled: Boolean = true,
     /** 按快門前先對畫面中心重新對焦（預設關閉；連拍與縮時不套用）。 */
     val focusBeforeShot: Boolean = false,
-    /** true：邏輯多鏡頭（縮放時由系統自動切換）；false：鎖定單一實體鏡頭，只做數位縮放。 */
-    val autoLensSwitch: Boolean = true,
-    val selectedLensId: String? = null,
+    /** 畫質優先：拍照改用 MAXIMIZE_QUALITY 並要求高品質降噪／邊緣強化（較慢；拍靜止畫面如螢幕時值得 A/B 比較）。 */
+    val qualityFirst: Boolean = false,
     val volumeKey: VolumeKeyAction = VolumeKeyAction.SHUTTER,
     // 聲音
     val shutterSound: ShutterSoundType = ShutterSoundType.CLICK,
     val shutterVolume: Float = 0.8f,
     // 輸出（小檔）
-    /** 目標檔案大小上限（KB），0 = 不限制。 */
+    /** 目標檔案大小（KB，容許上限 +50 KB；品質降到下限 40 仍超過時不再限制大小），0 = 不限制。 */
     val targetSizeKb: Int = 300,
     /** 長邊像素上限，0 = 不限制（1920 → 1920×1440 @4:3）。 */
     val maxLongEdge: Int = 1920,
     val alsoSaveOriginal: Boolean = false,
+    /** 輸出銳化強度 0..1（0 = 關）。「螢幕模式」開啟時一律不銳化。 */
+    val sharpenAmount: Float = 0.4f,
     val saveTreeUri: String? = null,
     // 介面
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
@@ -57,6 +59,13 @@ data class CameraSettings(
     val tlDurationMin: Int = 30,
     /** 開始時鎖定曝光、白平衡、對焦，並關閉閃光燈。 */
     val tlLockParams: Boolean = true,
+    // 長曝光
+    val leMode: LongExposureMode = LongExposureMode.LIGHT_TRAILS,
+    val leTrailIntervalSec: Int = 0,
+    val leTrailDurationMin: Int = 0,
+    val leStaticCount: Int = 9,
+    val leStaticIntervalMs: Int = 1000,
+    val leLockParams: Boolean = true,
     // ---- P2 預留欄位 ----
     val filterId: String? = null,
     val filterStrength: Float = 0.6f,

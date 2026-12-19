@@ -1,5 +1,6 @@
 package com.litecam.app.capture
 
+import android.graphics.Bitmap
 import java.io.File
 import kotlin.math.max
 
@@ -8,8 +9,10 @@ data class OutputOptions(
     val targetBytes: Long,
     /** 0 = 不限制 */
     val maxLongEdge: Int,
-    /** 縮小解析度後的銳化強度 0..1（0 = 不銳化）。只在真的有縮圖時才套用。 */
+    /** 銳化強度 0..1（0 = 不銳化）。預設只在真的有縮圖時才套用；[alwaysSharpen] 為 true 時一律套用。 */
     val sharpen: Float = 0.4f,
+    /** true：不論有沒有縮圖都銳化（相機拍照用；相機端縮圖的成品也會變軟）。螢幕模式請把 [sharpen] 設 0。 */
+    val alwaysSharpen: Boolean = false,
     /** true：即使大小與尺寸都已符合，也一定重新編碼成 JPEG（來源可能是 PNG／HEIC 等）。 */
     val forceEncode: Boolean = false,
 )
@@ -23,15 +26,45 @@ class PhotoPipeline(
         val procs = processors() + perShot
         val (w, h) = SizeReducer.readSize(src)
         val needResize = opt.maxLongEdge > 0 && max(w, h) > opt.maxLongEdge
-        val needShrink = opt.targetBytes > 0 && src.length() > opt.targetBytes
+        val maxBytes = if (opt.targetBytes > 0) opt.targetBytes + SizeReducer.TOLERANCE_BYTES else 0L
+        val needShrink = maxBytes > 0 && src.length() > maxBytes
+
+        val needSharpen = opt.sharpen > 0f && (needResize || opt.alwaysSharpen)
 
         // 已符合條件：原檔直接輸出（保留 EXIF，也最省時間）
-        if (procs.isEmpty() && !needResize && !needShrink && !opt.forceEncode) return src.readBytes()
+        if (procs.isEmpty() && !needResize && !needShrink && !needSharpen && !opt.forceEncode) return src.readBytes()
 
-        var bmp = SizeReducer.decodeOriented(src, opt.maxLongEdge)
-        for (p in procs) bmp = p.process(bmp)
-        // 縮圖會讓細節變軟 → 縮完、壓縮前銳化一次；之後只做「一次」JPEG 編碼
-        if (needResize && opt.sharpen > 0f) bmp = Sharpen.apply(bmp, opt.sharpen)
-        return SizeReducer.encode(bmp, opt.targetBytes, opt.sharpen)   // 編碼器再縮小時也要補銳化（螢幕模式傳 0）
+        val bmp = SizeReducer.decodeOriented(src, opt.maxLongEdge)
+        return encodeBitmap(bmp, opt, procs, applySharpen = needSharpen)
+    }
+
+    /** 對已在記憶體中的點陣圖套用後處理並編碼（會自動回收傳入的 bitmap）。 */
+    fun processBitmap(bitmap: Bitmap, opt: OutputOptions, perShot: List<PhotoProcessor> = emptyList()): ByteArray =
+        encodeBitmap(bitmap, opt, processors() + perShot, applySharpen = false)
+
+    private fun encodeBitmap(
+        initial: Bitmap,
+        opt: OutputOptions,
+        procs: List<PhotoProcessor>,
+        applySharpen: Boolean,
+    ): ByteArray {
+        var bmp = initial
+        try {
+            // 先銳化、再做其餘處理：浮水印等疊在最上層的東西不會被一起銳化；
+            // 之後只做「一次」JPEG 編碼
+            if (applySharpen && opt.sharpen > 0f) {
+                val sharpened = Sharpen.apply(bmp, opt.sharpen)
+                if (sharpened !== bmp) bmp.recycle()
+                bmp = sharpened
+            }
+            for (p in procs) {
+                val next = p.process(bmp)
+                if (next !== bmp) bmp.recycle()
+                bmp = next
+            }
+            return SizeReducer.encode(bmp, opt.targetBytes)
+        } finally {
+            bmp.recycle()
+        }
     }
 }

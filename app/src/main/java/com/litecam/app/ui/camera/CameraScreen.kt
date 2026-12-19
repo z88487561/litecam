@@ -155,15 +155,17 @@ fun CameraScreen(
     var showLut by remember { mutableStateOf(false) }
     var showLutManager by remember { mutableStateOf(false) }
     var showTlPanel by remember { mutableStateOf(true) }
+    var showLePanel by remember { mutableStateOf(true) }
     var blackout by remember { mutableStateOf(false) }
 
-    // 縮時進行中：保持螢幕開啟
+    // 縮時／長曝光進行中：保持螢幕開啟
+    val keepAwake = ui.tl.running || ui.le.running
     val hostView = LocalView.current
-    DisposableEffect(ui.tl.running) {
-        hostView.keepScreenOn = ui.tl.running
+    DisposableEffect(keepAwake) {
+        hostView.keepScreenOn = keepAwake
         onDispose { hostView.keepScreenOn = false }
     }
-    LaunchedEffect(ui.tl.running) { if (!ui.tl.running) blackout = false }
+    LaunchedEffect(keepAwake) { if (!keepAwake) blackout = false }
     // 「黑屏省電」：OLED 顯示黑色並把亮度壓到最低
     DisposableEffect(blackout) {
         val lp = activity.window.attributes
@@ -202,7 +204,7 @@ fun CameraScreen(
 
         // 比例改變只裁切預覽與成品，不重新綁定相機。
         LaunchedEffect(
-            s.useFrontCamera, s.maxLongEdge, s.alsoSaveOriginal, previewView, useLutKey, ui.rebindTick
+            s.useFrontCamera, s.maxLongEdge, s.alsoSaveOriginal, s.qualityFirst, previewView, useLutKey, ui.rebindTick
         ) { vm.bind(activity, previewView, fullRatio) }
 
         val full = s.aspect == AspectMode.FULL
@@ -256,12 +258,13 @@ fun CameraScreen(
             // 輸出設定（左上角小標籤）
             val sizeLabel = buildString {
                 if (s.alsoSaveOriginal) append("原圖+")
-                append(if (s.targetSizeKb > 0) "≤${s.targetSizeKb}KB" else "不限大小")
+                append(if (s.targetSizeKb > 0) "~${s.targetSizeKb}KB" else "不限大小")
                 if (s.maxLongEdge > 0) append("・${s.maxLongEdge}px")
                 if (ui.pendingSaves > 0) append("・處理中 ${ui.pendingSaves}")
             }
             Column(
-                Modifier.align(Alignment.TopStart).padding(10.dp),
+                Modifier.align(Alignment.TopStart)
+                    .then(if (full) Modifier.statusBarsPadding().padding(top = 60.dp, start = 10.dp) else Modifier.padding(10.dp)),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 InfoChip(sizeLabel)
@@ -274,8 +277,8 @@ fun CameraScreen(
                 if (s.screenMode) InfoChip("螢幕模式")
             }
 
-            // 縮放按鈕（浮在取景框下方中央）
-            ZoomPill(vm, Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp))
+            // 縮放按鈕（非全螢幕時浮在取景框下方中央；全螢幕時改放底部控制欄上方，避免被快門列遮住）
+            if (!full) ZoomPill(vm, Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp))
         }
 
         // ---------- 頂部列：閃光燈｜快速設定｜設定 ----------
@@ -339,6 +342,7 @@ fun CameraScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            if (full) ZoomPill(vm, Modifier)
             // 曝光滑桿（點擊對焦後短暫出現）
             if (ui.showExposure && info.evMax > info.evMin) {
                 Row(
@@ -393,7 +397,19 @@ fun CameraScreen(
                 }
             }
 
-            ModeCarousel(ui.mode, enabled = !ui.tl.running) { vm.setMode(it) }
+            // 長曝光模式：星軌／消除移動物
+            if (ui.mode == CameraMode.LONG_EXPOSURE) {
+                if (ui.le.running || ui.le.processing) {
+                    LongExposureStatus(ui.le, onStop = { vm.stopLongExposure() }, onBlack = { blackout = true })
+                } else {
+                    LongExposureSummary(s, showLePanel) { showLePanel = !showLePanel }
+                    if (showLePanel) {
+                        PanelCard { LongExposurePanel(s = s, onUpdate = { vm.update(it) }) }
+                    }
+                }
+            }
+
+            ModeCarousel(ui.mode, enabled = !ui.busyRecording) { vm.setMode(it) }
 
             // 縮圖｜快門｜翻轉（左手模式會左右鏡射）
             CompositionLocalProvider(
@@ -408,7 +424,7 @@ fun CameraScreen(
                     }
                     ShutterButton(
                         mode = ui.mode,
-                        running = ui.tl.running,
+                        running = ui.tl.running || ui.le.running,
                         burst = s.burst && s.timerSec == 0 && ui.mode == CameraMode.PHOTO,
                         timerSec = s.timerSec,
                         countdown = ui.countdown,
@@ -430,15 +446,20 @@ fun CameraScreen(
             }
         }
 
-        // 黑屏省電（縮時中）：點一下喚醒
-        if (blackout && ui.tl.running) {
+        // 黑屏省電（縮時／長曝光中）：點一下喚醒
+        if (blackout && keepAwake) {
+            val statusText = if (ui.tl.running) {
+                "縮時中  ${ui.tl.taken}" + (if (ui.tl.total > 0) " / ${ui.tl.total}" else "") + " 張"
+            } else {
+                "${ui.le.mode.label}  ${ui.le.taken}" + (if (ui.le.total > 0) " / ${ui.le.total}" else "") + " 張"
+            }
             Box(
                 Modifier.fillMaxSize().background(Color.Black)
                     .pointerInput(Unit) { detectTapGestures { blackout = false } },
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    "縮時中  ${ui.tl.taken}" + (if (ui.tl.total > 0) " / ${ui.tl.total}" else "") + " 張\n點一下螢幕喚醒",
+                    "$statusText\n點一下螢幕喚醒",
                     color = Color(0x55FFFFFF), fontSize = 12.sp, textAlign = TextAlign.Center,
                 )
             }
@@ -692,7 +713,7 @@ private fun ShutterButton(
         Canvas(Modifier.fillMaxSize()) {
             val r = size.minDimension / 2
             drawCircle(Color.White, radius = r - 2.dp.toPx(), style = Stroke(width = 4.dp.toPx()))
-            if (mode == CameraMode.TIMELAPSE && running) {
+            if ((mode == CameraMode.TIMELAPSE || mode == CameraMode.LONG_EXPOSURE) && running) {
                 val side = r * 0.9f
                 drawRoundRect(
                     RecordRed,
@@ -705,7 +726,7 @@ private fun ShutterButton(
                 drawCircle(
                     when {
                         burst -> Accent
-                        mode == CameraMode.TIMELAPSE -> RecordRed
+                        mode == CameraMode.TIMELAPSE || mode == CameraMode.LONG_EXPOSURE -> RecordRed
                         else -> Color.White
                     },
                     radius = inner,

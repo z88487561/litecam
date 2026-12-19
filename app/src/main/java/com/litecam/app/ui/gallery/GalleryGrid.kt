@@ -245,7 +245,7 @@ private fun GalleryGrid(
                     state.scrollBy(direction * 1200f * (elapsed / 1_000_000_000f))
                     val target = position.copy(y = position.y.coerceIn(start + 1f, end - 1f))
                     rowAt(target)?.let { row ->
-                        if (rows[row] is GridRow.Photo) selectRange(dragAnchor, row)
+                        if (rows.getOrNull(row) is GridRow.Photo) selectRange(dragAnchor, row)
                     }
                 }
             }
@@ -283,7 +283,7 @@ private fun GalleryGrid(
             .pointerInput(rows, selecting) {
                 detectTapGestures(onTap = { off ->
                     val r = rowAt(off) ?: return@detectTapGestures
-                    when (val row = rows[r]) {
+                    when (val row = rows.getOrNull(r)) {
                         is GridRow.Photo -> {
                             if (selecting) {
                                 val key = list[row.index].uri.toString()
@@ -291,6 +291,7 @@ private fun GalleryGrid(
                             } else onOpen(row.index)
                         }
                         is GridRow.Header -> if (selecting) toggleDay(row)
+                        null -> Unit
                     }
                 })
             }
@@ -299,7 +300,7 @@ private fun GalleryGrid(
                 detectDragGesturesAfterLongPress(
                     onDragStart = { off ->
                         val r = rowAt(off)
-                        val row = r?.let { rows[it] }
+                        val row = r?.let { rows.getOrNull(it) }
                         if (r != null && row is GridRow.Photo) {
                             setSelecting(true)
                             dragSelecting = true
@@ -312,7 +313,7 @@ private fun GalleryGrid(
                         change.consume()
                         dragPosition = change.position
                         val r = rowAt(change.position)
-                        if (r != null && dragAnchor >= 0 && rows[r] is GridRow.Photo) selectRange(dragAnchor, r)
+                        if (r != null && dragAnchor >= 0 && rows.getOrNull(r) is GridRow.Photo) selectRange(dragAnchor, r)
                     },
                     onDragEnd = { dragPosition = null; dragSelecting = false; dragAnchor = -1 },
                     onDragCancel = { dragPosition = null; dragSelecting = false; dragAnchor = -1 },

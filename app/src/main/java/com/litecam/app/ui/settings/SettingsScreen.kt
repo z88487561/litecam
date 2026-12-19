@@ -72,7 +72,7 @@ fun SettingsScreen(vm: CameraViewModel, onBack: () -> Unit) {
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
 
                 Header("輸出（小檔）")
-                ChoiceRow("檔案大小上限", s.targetSizeKb,
+                ChoiceRow("目標檔案大小", s.targetSizeKb,
                     listOf(0 to "不限制", 100 to "100 KB", 200 to "200 KB", 300 to "300 KB", 400 to "400 KB",
                         500 to "500 KB", 800 to "800 KB", 1000 to "1 MB", 2000 to "2 MB")
                 ) { v -> vm.update { it.copy(targetSizeKb = v) } }
@@ -83,7 +83,16 @@ fun SettingsScreen(vm: CameraViewModel, onBack: () -> Unit) {
                 SwitchRow("同時保留原圖", "原圖以最大解析度另存（檔名結尾 _orig）", s.alsoSaveOriginal) { v ->
                     vm.update { it.copy(alsoSaveOriginal = v) }
                 }
-                Hint("檔案大小為「上限」：先調整 JPEG 品質，品質到底仍超過才會縮小解析度。")
+                Hint("維持所選畫素不縮小解析度；先以 Quality 75 壓縮，若檔案落在 0～目標值 +50 KB 內直接輸出，超過時才動態調降品質；品質降到下限 40 仍超過時不再限制檔案大小。")
+                ChoiceRow("輸出銳化", s.sharpenAmount,
+                    listOf(0f to "關閉", 0.2f to "弱", 0.4f to "中", 0.6f to "強")
+                ) { v -> vm.update { it.copy(sharpenAmount = v) } }
+                Hint("拍照輸出一律套用（不論是否縮圖）；「螢幕模式」開啟時不銳化。若覺得文字邊緣出現白邊，請調弱或關閉。")
+                SwitchRow(
+                    "畫質優先（較慢）",
+                    "拍照改用高品質處理並要求高品質降噪／邊緣強化，拍靜止畫面（如螢幕）可試試；快門後等待時間會變長",
+                    s.qualityFirst
+                ) { v -> vm.update { it.copy(qualityFirst = v) } }
 
                 Header("拍攝")
                 ChoiceRow("預設比例", s.aspect, AspectMode.values().map { it to it.label }) { v ->
@@ -120,7 +129,7 @@ fun SettingsScreen(vm: CameraViewModel, onBack: () -> Unit) {
                 }
                 Text("音量 ${(s.shutterVolume * 100).toInt()}%", modifier = Modifier.padding(top = 8.dp))
                 Slider(value = s.shutterVolume, onValueChange = { v -> vm.update { it.copy(shutterVolume = v) } })
-                Hint("部分地區法規要求強制快門聲，系統音效以裝置為準。")
+                Hint("自訂快門聲與倒數音會跟隨手機的靜音／震動（含勿擾）模式，靜音時不發聲；「系統」音效交給系統處理，強制快門聲的地區以裝置規定為準。")
 
                 Header("儲存位置")
                 val folderName = s.saveTreeUri?.let {

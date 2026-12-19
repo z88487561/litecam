@@ -1,6 +1,7 @@
 package com.litecam.app.camera
 
 import android.content.Context
+import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CaptureRequest
 import android.os.SystemClock
 import android.util.Log
@@ -9,6 +10,8 @@ import android.util.Size
 import android.view.OrientationEventListener
 import android.view.Surface
 import androidx.camera.camera2.interop.Camera2CameraControl
+import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.camera2.interop.CaptureRequestOptions
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.Camera
@@ -26,6 +29,8 @@ import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.Observer
@@ -57,6 +62,16 @@ class CameraXController(
 
     private var zoomLive: LiveData<ZoomState>? = null
     private var zoomObserver: Observer<ZoomState>? = null
+    private var boundOwner: LifecycleOwner? = null
+    private val orientationLifecycleObserver = object : DefaultLifecycleObserver {
+        override fun onStart(owner: LifecycleOwner) {
+            if (imageCapture != null) orientationListener.enable()
+        }
+
+        override fun onStop(owner: LifecycleOwner) {
+            orientationListener.disable()
+        }
+    }
 
     @Volatile private var lastTapFocusAt = 0L
 
@@ -97,7 +112,24 @@ class CameraXController(
 
     private class UseCases(val preview: Preview, val capture: ImageCapture, val group: UseCaseGroup)
 
-    private fun buildUseCases(previewView: PreviewView, config: CameraConfig): UseCases {
+    /** 這顆相機有沒有「高品質」降噪／邊緣強化模式（沒有就不要設，避免拍照請求被拒絕）。 */
+    private fun supportsHighQualityProcessing(p: ProcessCameraProvider, selector: CameraSelector): Pair<Boolean, Boolean> {
+        val info = runCatching { selector.filter(p.availableCameraInfos).firstOrNull() }.getOrNull()
+            ?: return false to false
+        val c2 = Camera2CameraInfo.from(info)
+        val noise = c2.getCameraCharacteristic(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES)
+            ?.contains(CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY) == true
+        val edge = c2.getCameraCharacteristic(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES)
+            ?.contains(CaptureRequest.EDGE_MODE_HIGH_QUALITY) == true
+        return noise to edge
+    }
+
+    private fun buildUseCases(
+        previewView: PreviewView,
+        config: CameraConfig,
+        highQualityNoise: Boolean,
+        highQualityEdge: Boolean,
+    ): UseCases {
         // 相機固定以 4:3 綁定；預覽容器和輸出照片各自裁切比例，避免切比例時重啟串流。
         val ratioStrategy = AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
 
@@ -122,12 +154,26 @@ class CameraXController(
             .build()
             .also { it.surfaceProvider = previewView.surfaceProvider }
 
-        val capture = ImageCapture.Builder()
+        val captureBuilder = ImageCapture.Builder()
             .setResolutionSelector(captureSelector)
-            .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+            .setCaptureMode(
+                if (config.qualityFirst) ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY
+                else ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
+            )
             .setFlashMode(config.flash.toCaptureMode())
             .setJpegQuality(config.jpegQuality.coerceIn(1, 100))
-            .build()
+        if (config.qualityFirst) {
+            // 只加在「拍照」請求上（Camera2Interop.Extender 掛在 ImageCapture 上），預覽幀率不受影響；
+            // 也不會被 setCaptureLock 的 clearCaptureRequestOptions() 清掉。
+            val ext = Camera2Interop.Extender(captureBuilder)
+            if (highQualityNoise) ext.setCaptureRequestOption(
+                CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY
+            )
+            if (highQualityEdge) ext.setCaptureRequestOption(
+                CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_HIGH_QUALITY
+            )
+        }
+        val capture = captureBuilder.build()
 
         val viewPort = ViewPort.Builder(Rational(3, 4), Surface.ROTATION_0)
             .setScaleType(ViewPort.FILL_CENTER)
@@ -150,14 +196,18 @@ class CameraXController(
 
         // 鎖定鏡頭已停用：一律使用預設前／後鏡頭（邏輯鏡頭，由系統依縮放倍率自動切換）
         val selector = if (config.front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
-        val uc = buildUseCases(previewView, config)
+        val (hqNoise, hqEdge) = if (config.qualityFirst) supportsHighQualityProcessing(p, selector) else (false to false)
+        val uc = buildUseCases(previewView, config, hqNoise, hqEdge)
 
         clearZoomObserver()
+        boundOwner?.lifecycle?.removeObserver(orientationLifecycleObserver)
         p.unbindAll()
         val cam = p.bindToLifecycle(owner, selector, uc.group)
         camera = cam
         imageCapture = uc.capture
-        orientationListener.enable()
+        boundOwner = owner
+        owner.lifecycle.addObserver(orientationLifecycleObserver)
+        if (owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) orientationListener.enable()
 
         cam.cameraControl.enableTorch(config.flash == FlashSetting.TORCH)
 
@@ -196,6 +246,8 @@ class CameraXController(
 
     override fun unbind() {
         clearZoomObserver()
+        boundOwner?.lifecycle?.removeObserver(orientationLifecycleObserver)
+        boundOwner = null
         orientationListener.disable()
         provider?.unbindAll()
         camera = null

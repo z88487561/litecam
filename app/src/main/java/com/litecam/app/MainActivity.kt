@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
+import android.provider.Settings
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -30,6 +31,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -42,6 +44,14 @@ import com.litecam.app.ui.theme.LiteCamTheme
 class MainActivity : ComponentActivity() {
     private val vm: CameraViewModel by viewModels { CameraViewModel.Factory }
 
+    /** 相機權限狀態；onResume 會重新檢查（使用者可能剛從系統設定授權回來）。 */
+    private var granted by mutableStateOf(false)
+    /** 已經跳出過一次系統授權視窗（用來判斷「被永久拒絕」）。 */
+    private var askedOnce by mutableStateOf(false)
+
+    private fun hasCameraPermission() =
+        ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+
     override fun onCreate(savedInstanceState: Bundle?) {
         val t0 = SystemClock.elapsedRealtime()
         val splash = installSplashScreen()
@@ -51,6 +61,7 @@ class MainActivity : ComponentActivity() {
             !vm.ui.value.previewReady && SystemClock.elapsedRealtime() - t0 < 1200
         }
         enableEdgeToEdge()
+        granted = hasCameraPermission()
         setContent {
             val settings by vm.settings.collectAsStateWithLifecycle()
             LiteCamTheme(settings.themeMode) { Root() }
@@ -59,14 +70,9 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun Root() {
-        var granted by remember {
-            mutableStateOf(
-                ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
-                    PackageManager.PERMISSION_GRANTED
-            )
-        }
         val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
             granted = it
+            askedOnce = true
         }
         LaunchedEffect(Unit) { if (!granted) launcher.launch(Manifest.permission.CAMERA) }
 
@@ -74,6 +80,8 @@ class MainActivity : ComponentActivity() {
         var showSettings by remember { mutableStateOf(false) }
         var showGallery by remember { mutableStateOf(false) }
         LaunchedEffect(showSettings, showGallery) { vm.setInSettings(showSettings || showGallery) }
+        // 進相簿或設定頁都要關閉相機：預覽已經看不到，不必讓相機在背景繼續跑（耗電、發熱）
+        LaunchedEffect(showGallery, showSettings) { if (showGallery || showSettings) vm.releaseCamera() }
         BackHandler(enabled = showSettings || showGallery) { showSettings = false; showGallery = false }
 
         when {
@@ -82,16 +90,28 @@ class MainActivity : ComponentActivity() {
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
+                // 被永久拒絕（按過一次、系統不再跳視窗）→ 導到系統的應用程式設定頁
+                val permanentlyDenied = askedOnce &&
+                    !ActivityCompat.shouldShowRequestPermissionRationale(this@MainActivity, Manifest.permission.CAMERA)
                 Text("需要相機權限才能拍照", color = Color.White)
-                Button(onClick = { launcher.launch(Manifest.permission.CAMERA) }) { Text("授予權限") }
+                if (permanentlyDenied) {
+                    Text("相機權限已被關閉，請到系統設定開啟", color = Color.White)
+                    Button(onClick = {
+                        startActivity(
+                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))
+                        )
+                    }) { Text("開啟系統設定") }
+                } else {
+                    Button(onClick = { launcher.launch(Manifest.permission.CAMERA) }) { Text("授予權限") }
+                }
             }
             showSettings -> SettingsScreen(vm = vm, onBack = { showSettings = false })
             showGallery -> GalleryScreen(vm = vm, onBack = { showGallery = false })
             else -> Box(Modifier.fillMaxSize()) {
                 CameraScreen(
                     vm = vm,
-                    onOpenSettings = { showSettings = true },
-                    onOpenGallery = { showGallery = true },
+                    onOpenSettings = { if (!vm.ui.value.busyRecording) showSettings = true },
+                    onOpenGallery = { if (!vm.ui.value.busyRecording) showGallery = true },
                 )
             }
         }
@@ -99,6 +119,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        granted = hasCameraPermission()
         vm.refreshThumb()
         vm.refreshGroup()
     }

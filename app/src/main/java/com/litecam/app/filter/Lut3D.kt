@@ -46,6 +46,7 @@ object CubeLut {
 
         // 若 DOMAIN 不是 0..1，先正規化到 0..1
         if (dMin.any { it != 0f } || dMax.any { it != 1f }) {
+            for (c in 0 until 3) require(dMax[c] > dMin[c]) { "DOMAIN 範圍無效" }
             for (i in d.indices) {
                 val c = i % 3
                 d[i] = ((d[i] - dMin[c]) / (dMax[c] - dMin[c])).coerceIn(0f, 1f)

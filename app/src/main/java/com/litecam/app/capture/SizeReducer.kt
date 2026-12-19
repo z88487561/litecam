@@ -6,17 +6,17 @@ import android.graphics.Matrix
 import androidx.exifinterface.media.ExifInterface
 import java.io.ByteArrayOutputStream
 import java.io.File
+import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.roundToInt
-import kotlin.math.sqrt
 
 object SizeReducer {
-    private const val MAX_QUALITY = 92
-    private const val MIN_QUALITY = 40
-    /** 偏好的品質下限：低於這個值寧可縮小解析度（文字邊緣的壓縮雜訊比輕微縮小更難看）。 */
-    private const val PREFERRED_MIN_QUALITY = 55
-    private const val MAX_ROUNDS = 6
-    private const val MIN_LONG_EDGE = 480
+    const val INITIAL_QUALITY = 75
+    /** 合理的品質下限：低於 40 易出現明顯方塊雜訊與文字毛邊；降到此值仍超過時不再限制檔案大小（維持下限品質輸出）。 */
+    const val MIN_QUALITY = 40
+    private const val UNLIMITED_QUALITY = 92
+    const val TOLERANCE_BYTES = 50 * 1024L
+    private const val SIZE_LOG_PER_QUALITY = 0.026
 
     fun readSize(file: File): Pair<Int, Int> {
         val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -45,14 +45,21 @@ object SizeReducer {
             val l = max(bmp.width, bmp.height)
             if (l > maxLongEdge) {
                 val f = maxLongEdge.toFloat() / l
-                bmp = Bitmap.createScaledBitmap(
-                    bmp, (bmp.width * f).roundToInt(), (bmp.height * f).roundToInt(), true
+                val scaled = Bitmap.createScaledBitmap(
+                    bmp,
+                    (bmp.width * f).roundToInt().coerceAtLeast(1),
+                    (bmp.height * f).roundToInt().coerceAtLeast(1),
+                    true,
                 )
+                if (scaled !== bmp) bmp.recycle()
+                bmp = scaled
             }
         }
 
-        val orientation = ExifInterface(file.path)
-            .getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+        val orientation = runCatching {
+            ExifInterface(file.path)
+                .getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
         val m = Matrix()
         when (orientation) {
             ExifInterface.ORIENTATION_ROTATE_90 -> m.postRotate(90f)
@@ -64,70 +71,83 @@ object SizeReducer {
             ExifInterface.ORIENTATION_TRANSVERSE -> { m.postRotate(270f); m.postScale(-1f, 1f) }
             else -> return bmp
         }
-        return Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
+        val rotated = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
+        if (rotated !== bmp) bmp.recycle()
+        return rotated
     }
 
     /**
-     * 編碼成 JPEG（輸出一律是 JPEG，不依賴 WebP/HEIC）。
+     * 維持目前解析度（不再縮小像素），以檔案大小為目標動態調整 JPEG 品質：
+     * 1. 先用 Quality 75 壓縮。
+     * 2. 若落在 0 ~ (目標值 + 50 KB) 容許範圍內，直接輸出。
+     * 3. 高於上限 → 往 [MIN_QUALITY, INITIAL_QUALITY - 1] 降低品質，取仍在容許範圍內的最高品質。
+     * 4. 若降到品質下限 [MIN_QUALITY] 仍超過上限，維持品質下限輸出（此時不再限制檔案大小，也不縮小解析度）。
      *
-     * 策略：品質有一個「偏好下限」[PREFERRED_MIN_QUALITY]。
-     * 1. 先試最高品質，已在上限內就直接輸出。
-     * 2. 用偏好下限品質試一次：放得下 → 在「下限～最高」之間二分搜尋最高的可用品質。
-     * 3. 放不下 → 不再把品質壓到更低，改縮小解析度。位元組數大致和像素數成正比，
-     *    所以一次算出剛好的縮放比例（每次都從原圖縮，不會連續縮兩次），再回到步驟 2。
-     * 4. 縮到解析度下限仍放不下，才允許品質低於偏好下限（盡力而為）。
+     * 第 3 步以「估算品質 + 內插」逼近，結果與逐步二分搜尋相同（取仍在上限內的最高品質），
+     * 但平均只需約 2 次額外編碼（二分搜尋約 5 次）。
      */
-    fun encode(source: Bitmap, targetBytes: Long, sharpen: Float = 0f): ByteArray {
-        if (targetBytes <= 0) return compress(source, MAX_QUALITY)
+    fun encode(source: Bitmap, targetBytes: Long): ByteArray =
+        encode(source, targetBytes) { bmp, quality -> compress(bmp, quality) }
 
-        val top = compress(source, MAX_QUALITY)
-        if (top.size <= targetBytes) return top
+    internal inline fun encode(
+        source: Bitmap,
+        targetBytes: Long,
+        compressFn: (Bitmap, Int) -> ByteArray,
+    ): ByteArray {
+        if (targetBytes <= 0L) return compressFn(source, UNLIMITED_QUALITY)
 
-        val longEdge = max(source.width, source.height)
-        var bmp = source
-        var scale = 1.0
-        repeat(MAX_ROUNDS) {
-            val atFloor = compress(bmp, PREFERRED_MIN_QUALITY)
-            if (atFloor.size <= targetBytes) return searchHigher(bmp, atFloor, targetBytes)
+        val maxBytes = targetBytes + TOLERANCE_BYTES
 
-            val ratio = (sqrt(targetBytes.toDouble() / atFloor.size) * 0.97).coerceIn(0.5, 0.97)
-            val nextScale = scale * ratio
-            if (longEdge * nextScale < MIN_LONG_EDGE) return searchLower(bmp, targetBytes)
+        val initial = compressFn(source, INITIAL_QUALITY)
+        if (initial.size <= maxBytes) return initial
 
-            scale = nextScale
-            val scaled = Bitmap.createScaledBitmap(
-                source, (source.width * scale).roundToInt(), (source.height * scale).roundToInt(), true
-            )
-            // 縮小會讓細節變軟，縮完補一次銳化（螢幕模式傳 0，不銳化）
-            bmp = Sharpen.apply(scaled, sharpen)
-        }
-        return searchLower(bmp, targetBytes)
+        return searchLower(source, maxBytes, initial.size.toLong(), compressFn)
     }
 
-    /** floor 已放得下：往上找最高、仍在上限內的品質。 */
-    private fun searchHigher(bmp: Bitmap, floorBytes: ByteArray, targetBytes: Long): ByteArray {
-        var best = floorBytes
-        var lo = PREFERRED_MIN_QUALITY + 1
-        var hi = MAX_QUALITY - 1
-        while (lo <= hi) {
-            val mid = (lo + hi) / 2
-            val out = compress(bmp, mid)
-            if (out.size <= targetBytes) { best = out; lo = mid + 1 } else hi = mid - 1
-        }
-        return best
-    }
-
-    /** 已縮到解析度下限：在 [MIN_QUALITY, 偏好下限) 之間找放得下的最高品質，都不行就用最低品質。 */
-    private fun searchLower(bmp: Bitmap, targetBytes: Long): ByteArray {
+    /**
+     * 在 [MIN_QUALITY, INITIAL_QUALITY - 1] 中找「檔案 <= maxBytes 的最高品質」。
+     * lo = 已知符合（或虛擬下界 MIN_QUALITY - 1），hi = 已知超標（起點是 INITIAL_QUALITY）。
+     * 前幾次用 JPEG 大小與品質近似指數關係來估算下一個要試的品質，之後改用二分，確保一定收斂。
+     */
+    private inline fun searchLower(
+        bmp: Bitmap,
+        maxBytes: Long,
+        initialSize: Long,
+        compressFn: (Bitmap, Int) -> ByteArray,
+    ): ByteArray {
+        var lo = MIN_QUALITY - 1
+        var hi = INITIAL_QUALITY
+        var loSize = 0L
+        var hiSize = initialSize
         var best: ByteArray? = null
-        var lo = MIN_QUALITY
-        var hi = PREFERRED_MIN_QUALITY - 1
-        while (lo <= hi) {
-            val mid = (lo + hi) / 2
-            val out = compress(bmp, mid)
-            if (out.size <= targetBytes) { best = out; lo = mid + 1 } else hi = mid - 1
+        var floorOut: ByteArray? = null
+        var step = 0
+        while (hi - lo > 1) {
+            val q = nextQuality(lo, loSize, hi, hiSize, maxBytes, step++)
+            val out = compressFn(bmp, q)
+            if (q == MIN_QUALITY) floorOut = out
+            if (out.size <= maxBytes) {
+                best = out
+                lo = q
+                loSize = out.size.toLong()
+            } else {
+                hi = q
+                hiSize = out.size.toLong()
+            }
         }
-        return best ?: compress(bmp, MIN_QUALITY)
+        return best ?: floorOut ?: compressFn(bmp, MIN_QUALITY)
+    }
+
+    /** 下一個要試的品質（落在 lo+1..hi-1）。 */
+    internal fun nextQuality(lo: Int, loSize: Long, hi: Int, hiSize: Long, maxBytes: Long, step: Int): Int {
+        val guess = when {
+            step >= 3 -> (lo + hi) / 2.0
+            // 只知道上界：JPEG 大小約每降 1 品質少 2.6%
+            loSize <= 0L -> hi - ln(hiSize.toDouble() / maxBytes) / SIZE_LOG_PER_QUALITY
+            // 上下界都已量測：以對數大小線性內插
+            else -> lo + ln(maxBytes.toDouble() / loSize) / ln(hiSize.toDouble() / loSize) * (hi - lo)
+        }
+        return guess.roundToInt().coerceIn(lo + 1, hi - 1)
     }
 
     private fun compress(b: Bitmap, quality: Int): ByteArray {

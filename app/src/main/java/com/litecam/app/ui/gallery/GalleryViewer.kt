@@ -55,6 +55,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -117,6 +118,7 @@ internal fun GalleryViewer(
         ) { p ->
             ZoomableImage(
                 uri = list[p].uri,
+                isCurrent = (p == page),
                 onZoomChanged = { zoomed = it },
                 onTap = { showBars = !showBars },
                 onSwipeUp = { showDetails = true },
@@ -215,9 +217,7 @@ private fun FilmThumb(item: GalleryItem, selected: Boolean, onClick: () -> Unit)
 private fun DetailsPanel(item: GalleryItem, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val dims by produceState<Pair<Int, Int>?>(null, item.uri) {
-        value = withContext(Dispatchers.IO) {
-            ImageLoader.loadOriented(context, item.uri, 64)?.let { it.width to it.height }
-        }
+        value = withContext(Dispatchers.IO) { ImageLoader.readDimensions(context, item.uri) }
     }
     Box(
         Modifier.fillMaxSize().background(Color(0x66000000)).clickable(onClick = onDismiss),
@@ -255,6 +255,7 @@ private fun DetailRow(label: String, value: String) {
 @Composable
 private fun ZoomableImage(
     uri: Uri,
+    isCurrent: Boolean,
     onZoomChanged: (Boolean) -> Unit,
     onTap: () -> Unit,
     onSwipeUp: () -> Unit,
@@ -269,8 +270,9 @@ private fun ZoomableImage(
     var dragY by remember { mutableStateOf(0f) }
     var box by remember { mutableStateOf(IntSize.Zero) }
 
-    LaunchedEffect(scale) { onZoomChanged(scale > 1f) }
-    DisposableEffect(Unit) { onDispose { onZoomChanged(false) } }
+    val latestIsCurrent by rememberUpdatedState(isCurrent)
+    LaunchedEffect(isCurrent, scale) { if (isCurrent) onZoomChanged(scale > 1f) }
+    DisposableEffect(Unit) { onDispose { if (latestIsCurrent) onZoomChanged(false) } }
 
     Box(
         Modifier.fillMaxSize()

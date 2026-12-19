@@ -103,14 +103,15 @@ private class LutSurfaceProcessor : SurfaceProcessor {
 
             val ids = IntArray(1)
             GLES20.glGenTextures(1, ids, 0)
-            camTex = ids[0]
-            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, camTex)
+            val texId = ids[0]
+            camTex = texId
+            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texId)
             GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
             GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
             GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
             GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
 
-            val st = SurfaceTexture(camTex)
+            val st = SurfaceTexture(texId)
             st.setDefaultBufferSize(request.resolution.width, request.resolution.height)
             val surface = Surface(st)
             surfaceTexture = st
@@ -118,15 +119,15 @@ private class LutSurfaceProcessor : SurfaceProcessor {
             st.setOnFrameAvailableListener({ drawFrame() }, handler)
 
             request.provideSurface(surface, executor) {
-                // 相機端釋放了這個輸入：回收資源
+                // 相機端釋放了這個輸入：只回收這次建立的資源，避免誤刪重新綁定後的新貼圖
                 runCatching {
                     makeCurrent(pbuffer)
                     st.setOnFrameAvailableListener(null)
                     surface.release()
                     st.release()
-                    GLES20.glDeleteTextures(1, intArrayOf(camTex), 0)
+                    GLES20.glDeleteTextures(1, intArrayOf(texId), 0)
                 }
-                if (surfaceTexture === st) { surfaceTexture = null; inputSurface = null }
+                if (surfaceTexture === st) { surfaceTexture = null; inputSurface = null; camTex = 0 }
             }
         } catch (e: Throwable) {
             Log.e(TAG, "onInputSurface failed", e)
@@ -137,17 +138,19 @@ private class LutSurfaceProcessor : SurfaceProcessor {
     override fun onOutputSurface(surfaceOutput: SurfaceOutput) {
         try {
             ensureEgl()
+            var eglSurface = EGL14.EGL_NO_SURFACE
             val surface = surfaceOutput.getSurface(executor) {
-                // 預覽端要求關閉輸出
+                // 預覽端要求關閉輸出：只銷毀這次建立的 EGLSurface，避免誤刪新建立的輸出
                 runCatching {
                     makeCurrent(pbuffer)
-                    if (outEglSurface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, outEglSurface)
+                    if (eglSurface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, eglSurface)
                 }
-                outEglSurface = EGL14.EGL_NO_SURFACE
+                if (outEglSurface == eglSurface) outEglSurface = EGL14.EGL_NO_SURFACE
                 if (output === surfaceOutput) output = null
                 surfaceOutput.close()
             }
-            outEglSurface = EGL14.eglCreateWindowSurface(display, config!!, surface, intArrayOf(EGL14.EGL_NONE), 0)
+            eglSurface = EGL14.eglCreateWindowSurface(display, config!!, surface, intArrayOf(EGL14.EGL_NONE), 0)
+            outEglSurface = eglSurface
             output = surfaceOutput
         } catch (e: Throwable) {
             Log.e(TAG, "onOutputSurface failed", e)

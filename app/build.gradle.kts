@@ -12,7 +12,8 @@ android {
         applicationId = "com.litecam.app"
         minSdk = 29          // 29+: MediaStore 免儲存權限寫入、不必處理舊版 WRITE_EXTERNAL_STORAGE
         targetSdk = 35
-        versionCode = 100
+        // 上架／覆蓋安裝都要求版本號遞增：CI 以 GitHub Actions 的執行序號累加，本機建置維持 100
+        versionCode = 100 + (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0)
         versionName = "1.0"
     }
 
