@@ -26,6 +26,11 @@ jobs:
         with:
           gradle-version: 8.9
 
+      # 單元測試（不擋建置：失敗只標記步驟為失敗，APK 仍會產生；要擋建置就刪掉 continue-on-error）
+      - name: Unit tests
+        continue-on-error: true
+        run: gradle testDebugUnitTest --console=plain
+
       # 檢查簽名用的 Secrets；結果顯示在執行頁面的 Annotations
       - name: Check signing secrets
         id: sign
