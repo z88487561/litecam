@@ -80,17 +80,17 @@ fun SettingsScreen(vm: CameraViewModel, onBack: () -> Unit) {
                     listOf(0 to "不限制", 1024 to "1024", 1280 to "1280", 1600 to "1600",
                         1920 to "1920（1920×1440）", 2560 to "2560", 3200 to "3200")
                 ) { v -> vm.update { it.copy(maxLongEdge = v) } }
-                SwitchRow("同時保留原圖", "原圖以最大解析度另存（檔名結尾 _orig）", s.alsoSaveOriginal) { v ->
+                SwitchRow("同時保留原圖", "原圖以最大解析度另存（檔名結尾 _orig）；僅相機模式有作用，縮時與長曝光不套用", s.alsoSaveOriginal) { v ->
                     vm.update { it.copy(alsoSaveOriginal = v) }
                 }
                 Hint("維持所選畫素不縮小解析度；先以 Quality 75 壓縮，若檔案落在 0～目標值 +50 KB 內直接輸出，超過時才動態調降品質；品質降到下限 40 仍超過時不再限制檔案大小。")
                 ChoiceRow("輸出銳化", s.sharpenAmount,
                     listOf(0f to "關閉", 0.2f to "弱", 0.4f to "中", 0.6f to "強")
                 ) { v -> vm.update { it.copy(sharpenAmount = v) } }
-                Hint("拍照輸出一律套用（不論是否縮圖）；「螢幕模式」開啟時不銳化。若覺得文字邊緣出現白邊，請調弱或關閉。")
+                Hint("拍照輸出一律套用（不論是否縮圖），長曝光的「消除移動物」也會套用（「星軌」不套用）；「螢幕模式」開啟時不銳化。若覺得文字邊緣出現白邊，請調弱或關閉。")
                 SwitchRow(
                     "畫質優先（較慢）",
-                    "拍照改用高品質處理並要求高品質降噪／邊緣強化，拍靜止畫面（如螢幕）可試試；快門後等待時間會變長",
+                    "拍照改用高品質處理並要求高品質降噪／邊緣強化，拍靜止畫面（如螢幕）可試試；快門後等待時間會變長。僅相機模式有作用，縮時與長曝光不套用",
                     s.qualityFirst
                 ) { v -> vm.update { it.copy(qualityFirst = v) } }
 

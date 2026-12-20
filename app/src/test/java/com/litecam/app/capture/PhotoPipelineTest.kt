@@ -153,6 +153,27 @@ class PhotoPipelineTest {
     }
 
     @Test
+    fun processBitmapSharpensOnlyWhenAlwaysSharpenIsSet() {
+        fun edgeBitmap() = Bitmap.createBitmap(640, 480, Bitmap.Config.ARGB_8888).also { b ->
+            for (y in 0 until 480) for (x in 0 until 640) b.setPixel(x, y, if (x < 320) 0xff404040.toInt() else 0xffc0c0c0.toInt())
+        }
+        var seen: Bitmap? = null
+        val probe = PhotoProcessor { bitmap -> seen = bitmap.copy(Bitmap.Config.ARGB_8888, false); bitmap }
+
+        PhotoPipeline().processBitmap(edgeBitmap(), OutputOptions(sharpen = 0.5f, alwaysSharpen = true), listOf(probe))
+        assertTrue((seen!!.getPixel(319, 240) and 0xff) < 0x40)
+        assertTrue((seen!!.getPixel(320, 240) and 0xff) > 0xc0)
+
+        seen = null
+        PhotoPipeline().processBitmap(edgeBitmap(), OutputOptions(sharpen = 0.5f, alwaysSharpen = false), listOf(probe))
+        assertEquals(0x40, seen!!.getPixel(319, 240) and 0xff)
+
+        seen = null
+        PhotoPipeline().processBitmap(edgeBitmap(), OutputOptions(sharpen = 0f, alwaysSharpen = true), listOf(probe))
+        assertEquals(0xc0, seen!!.getPixel(320, 240) and 0xff)
+    }
+
+    @Test
     fun interpolatedSearchFindsSameQualityAsExhaustiveSearchWithFewerEncodes() {
         val bmp = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)
         var cases = 0

@@ -14,6 +14,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -130,10 +131,13 @@ fun QuickTile(
     label: String,
     active: Boolean,
     modifier: Modifier = Modifier,
+    /** 目前模式不適用：灰顯（點了仍會提示原因）。 */
+    dimmed: Boolean = false,
     onClick: () -> Unit,
 ) {
     androidx.compose.foundation.layout.Column(
-        modifier.clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick).padding(vertical = 6.dp),
+        modifier.clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick).padding(vertical = 6.dp)
+            .alpha(if (dimmed) 0.35f else 1f),
         horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
     ) {
         Box(

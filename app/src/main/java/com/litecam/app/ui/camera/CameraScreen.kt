@@ -203,8 +203,10 @@ fun CameraScreen(
         LaunchedEffect(fullRatio) { vm.setFullAspectRatio(fullRatio) }
 
         // 比例改變只裁切預覽與成品，不重新綁定相機。
+        // 「同時保留原圖」「畫質優先」只在相機模式有作用：進出相機模式時要重新綁定相機套用（只在這兩項有開時才會觸發）
+        val photoExtras = ui.mode == CameraMode.PHOTO && (s.alsoSaveOriginal || s.qualityFirst)
         LaunchedEffect(
-            s.useFrontCamera, s.maxLongEdge, s.alsoSaveOriginal, s.qualityFirst, previewView, useLutKey, ui.rebindTick
+            s.useFrontCamera, s.maxLongEdge, s.alsoSaveOriginal, s.qualityFirst, photoExtras, previewView, useLutKey, ui.rebindTick
         ) { vm.bind(activity, previewView, fullRatio) }
 
         val full = s.aspect == AspectMode.FULL
@@ -305,6 +307,7 @@ fun CameraScreen(
             QuickPanel(
                 s = s,
                 hasFlash = info.hasFlash && !s.useFrontCamera,
+                photoMode = ui.mode == CameraMode.PHOTO,
                 vm = vm,
                 ghostLevel = ui.ghostLevel,
                 onFilters = { showFilters = !showFilters; showLut = false; showQuick = false },
@@ -486,6 +489,7 @@ private fun flashText(f: FlashSetting) = when (f) {
 private fun QuickPanel(
     s: CameraSettings,
     hasFlash: Boolean,
+    photoMode: Boolean,
     vm: CameraViewModel,
     ghostLevel: Int,
     onFilters: () -> Unit,
@@ -497,14 +501,14 @@ private fun QuickPanel(
     ) {
         Row(Modifier.fillMaxWidth()) {
             val m = Modifier.weight(1f)
-            if (hasFlash) QuickTile(flashIcon(s.flash), flashText(s.flash), s.flash != FlashSetting.OFF, m) { vm.cycleFlash() }
+            if (hasFlash) QuickTile(flashIcon(s.flash), flashText(s.flash), s.flash != FlashSetting.OFF, m, dimmed = !photoMode) { vm.cycleFlash() }
             else Spacer(m)
             QuickTile(
                 if (s.timerSec == 0) Icons.Rounded.TimerOff else Icons.Rounded.Timer,
                 if (s.timerSec == 0) "倒數關" else "${s.timerSec} 秒倒數", s.timerSec > 0, m
             ) { vm.cycleTimer() }
             QuickTile(Icons.Rounded.AspectRatio, s.aspect.label, false, m) { vm.cycleAspect() }
-            QuickTile(Icons.Rounded.BurstMode, "連拍", s.burst, m) { vm.toggleBurst() }
+            QuickTile(Icons.Rounded.BurstMode, "連拍", s.burst, m, dimmed = !photoMode) { vm.toggleBurst() }
         }
         Row(Modifier.fillMaxWidth()) {
             val m = Modifier.weight(1f)
@@ -732,10 +736,12 @@ private fun ShutterButton(
                 )
             }
         }
-        if (mode == CameraMode.PHOTO && !burst && (countdown > 0 || timerSec > 0)) {
+        // 倒數設定與倒數數字：三種模式都顯示（縮時／長曝光進行中不顯示，因為停止時不倒數）
+        val showTimerBadge = if (mode == CameraMode.PHOTO) !burst else !running
+        if (showTimerBadge && (countdown > 0 || timerSec > 0)) {
             Text(
                 text = if (countdown > 0) countdown.toString() else "${timerSec}s",
-                color = Color.Black,
+                color = if (mode == CameraMode.PHOTO) Color.Black else Color.White,
                 fontSize = if (countdown > 0) 20.sp else 16.sp,
                 fontWeight = FontWeight.Bold,
             )

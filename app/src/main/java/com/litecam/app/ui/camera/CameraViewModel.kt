@@ -208,9 +208,19 @@ class CameraViewModel(private val app: App) : ViewModel() {
         }
     }
 
+    /**
+     * 目前模式實際生效的設定。「同時保留原圖」「畫質優先」「閃光燈」「連拍」只在相機模式有作用，
+     * 縮時與長曝光一律視為關閉（每幀用大尺寸或高品質處理會讓間隔和處理時間失控）。
+     */
+    private fun effectiveSettings(): CameraSettings {
+        val s = settingsRepo.value
+        return if (_ui.value.mode == CameraMode.PHOTO) s
+        else s.copy(alsoSaveOriginal = false, qualityFirst = false, burst = false, flash = FlashSetting.OFF)
+    }
+
     suspend fun bind(owner: LifecycleOwner, pv: PreviewView, fullRatio: Rational) {
         setFullAspectRatio(fullRatio)
-        val s = settingsRepo.value
+        val s = effectiveSettings()
         try {
             camera.bind(
                 owner, pv,
@@ -274,6 +284,7 @@ class CameraViewModel(private val app: App) : ViewModel() {
     fun toggleCamera() = update { it.copy(useFrontCamera = !it.useFrontCamera) }
 
     fun cycleFlash() {
+        if (_ui.value.mode != CameraMode.PHOTO) { postMessage("閃光燈只在相機模式使用"); return }
         val order = FlashSetting.values()
         val next = order[(settingsRepo.value.flash.ordinal + 1) % order.size]
         update { it.copy(flash = next) }
@@ -302,6 +313,7 @@ class CameraViewModel(private val app: App) : ViewModel() {
     }
 
     fun toggleBurst() {
+        if (_ui.value.mode != CameraMode.PHOTO) { postMessage("連拍只在相機模式使用"); return }
         val enabling = !settingsRepo.value.burst
         if (enabling && settingsRepo.value.timerSec > 0) {
             countdownJob?.cancel()
@@ -381,31 +393,52 @@ class CameraViewModel(private val app: App) : ViewModel() {
     // ---------- 拍照 ----------
     fun setMode(m: CameraMode) {
         if (_ui.value.busyRecording) return
-        if (m != _ui.value.mode) stopBurst()
+        val previousMode = _ui.value.mode
+        if (m != _ui.value.mode) {
+            stopBurst()
+            cancelCountdown()      // 倒數是為原本的模式設的，切換模式就取消
+        }
         _ui.update { it.copy(mode = m) }
+        if (m != previousMode) {
+            // 閃光燈（含常亮）只在相機模式使用：離開相機模式就關掉，回來再依設定恢復
+            val s = settingsRepo.value
+            val photoFlash = if (s.useFrontCamera && s.flash == FlashSetting.TORCH) FlashSetting.OFF else s.flash
+            camera.setFlash(if (m == CameraMode.PHOTO) photoFlash else FlashSetting.OFF)
+        }
     }
 
+    private fun cancelCountdown() {
+        countdownJob?.cancel()
+        countdownJob = null
+        _ui.update { it.copy(countdown = 0) }
+    }
+
+    /**
+     * 快門鍵。三種模式都遵守「倒數」設定：
+     * - 相機：倒數結束後拍一張
+     * - 縮時／長曝光：倒數結束後才開始拍攝；已經在進行中時，快門鍵 = 立刻停止（不倒數）
+     * 倒數中再按一次快門 = 取消倒數。
+     */
     fun onShutter() {
-        // 縮時模式：快門鍵 = 開始／停止
-        if (_ui.value.mode == CameraMode.TIMELAPSE) {
-            if (_ui.value.tl.running) stopTimelapse() else startTimelapse()
-            return
+        val state = _ui.value
+        val mode = state.mode
+        // 進行中的縮時／長曝光：快門鍵 = 停止／完成並合成
+        if (mode == CameraMode.TIMELAPSE && state.tl.running) { stopTimelapse(); return }
+        if (mode == CameraMode.LONG_EXPOSURE) {
+            if (state.le.processing) return
+            if (state.le.running) { stopLongExposure(); return }
         }
-        // 長曝光模式：快門鍵 = 開始／完成並合成
-        if (_ui.value.mode == CameraMode.LONG_EXPOSURE) {
-            if (_ui.value.le.processing) return
-            if (_ui.value.le.running) stopLongExposure() else startLongExposure()
-            return
-        }
-        if (_ui.value.busyRecording) return
+        if (state.busyRecording) return
         // 只有「倒數中」再按一次才是取消；拍攝中的照片不會被取消
-        if (countdownJob?.isActive == true) {
-            countdownJob?.cancel()
-            _ui.update { it.copy(countdown = 0) }
-            return
+        if (countdownJob?.isActive == true) { cancelCountdown(); return }
+
+        val start: () -> Unit = when (mode) {
+            CameraMode.PHOTO -> ::requestCapture
+            CameraMode.TIMELAPSE -> ::startTimelapse
+            CameraMode.LONG_EXPOSURE -> ::startLongExposure
         }
         val t = settingsRepo.value.timerSec
-        if (t <= 0) { requestCapture(); return }
+        if (t <= 0) { start(); return }
         countdownJob = viewModelScope.launch {
             for (i in t downTo 1) {
                 _ui.update { it.copy(countdown = i) }
@@ -413,7 +446,9 @@ class CameraViewModel(private val app: App) : ViewModel() {
                 delay(1000)
             }
             _ui.update { it.copy(countdown = 0) }
-            requestCapture()
+            // start() 內會 cancel countdownJob；先清掉自己，避免倒數協程把自己取消
+            countdownJob = null
+            if (_ui.value.mode == mode) start()
         }
     }
 
@@ -473,7 +508,7 @@ class CameraViewModel(private val app: App) : ViewModel() {
         refocus: Boolean = false,
         folder: String? = null,
     ): Boolean {
-        val s = settingsRepo.value
+        val s = effectiveSettings()
         if (refocus) {
             try {
                 camera.focusBeforeCapture()
@@ -528,7 +563,7 @@ class CameraViewModel(private val app: App) : ViewModel() {
     fun startTimelapse() {
         if (tlJob?.isActive == true) return
         countdownJob?.cancel(); burstJob?.cancel()
-        val s = settingsRepo.value
+        val s = effectiveSettings()
         val intervalMs = s.tlIntervalSec.coerceAtLeast(1) * 1000L
         val maxDurationMs = if (s.tlLimit == TimelapseLimit.DURATION) s.tlDurationMin * 60_000L else 0L
         val maxCount = when (s.tlLimit) {
@@ -580,12 +615,18 @@ class CameraViewModel(private val app: App) : ViewModel() {
             } finally {
                 withContext(NonCancellable) {
                     camera.setCaptureLock(false)
-                    camera.setFlash(settingsRepo.value.flash)
+                    camera.setFlash(FlashSetting.OFF)      // 縮時模式不使用閃光燈
                     _ui.update { it.copy(tl = TimelapseState()) }
                 }
+                val appStopped = tlStopReason != null
                 val why = tlStopReason ?: reason
                 tlStopReason = null
                 postMessage("縮時結束：共 $n 張" + if (why.isNotEmpty()) "（$why）" else "")
+                // 縮時拍攝中不出聲，結束時才播一次快門聲（靜音／震動／勿擾時無聲；App 被切到背景結束時不播）
+                if (n > 0 && !appStopped) {
+                    val st = settingsRepo.value
+                    c.sound.playShutter(st.shutterSound, st.shutterVolume)
+                }
             }
         }
     }
@@ -596,7 +637,7 @@ class CameraViewModel(private val app: App) : ViewModel() {
     fun startLongExposure() {
         if (leJob?.isActive == true || _ui.value.le.processing || _ui.value.tl.running) return
         countdownJob?.cancel(); burstJob?.cancel()
-        val s = settingsRepo.value
+        val s = effectiveSettings()
         val aspectRatio = captureAspectRatio(s)
         val totalCount = if (s.leMode == LongExposureMode.STATIC_ONLY) s.leStaticCount else 0
         val maxDurationMs = if (s.leMode == LongExposureMode.LIGHT_TRAILS && s.leTrailDurationMin > 0) {
@@ -719,7 +760,7 @@ class CameraViewModel(private val app: App) : ViewModel() {
                 clockJob.cancel()
                 withContext(NonCancellable) {
                     camera.setCaptureLock(false)
-                    camera.setFlash(settingsRepo.value.flash)
+                    camera.setFlash(FlashSetting.OFF)      // 長曝光模式不使用閃光燈
                     if (taken > 0) {
                         _ui.update { it.copy(le = it.le.copy(running = false, processing = true)) }
                         try {
@@ -739,7 +780,10 @@ class CameraViewModel(private val app: App) : ViewModel() {
                                     OutputOptions(
                                         targetBytes = if (s.targetSizeKb > 0) s.targetSizeKb * 1024L else 0L,
                                         maxLongEdge = 0,
-                                        sharpen = 0f,
+                                        // 「消除移動物」（中位數合成後很乾淨）套用輸出銳化；
+                                        // 「星軌／光軌」不銳化（會放大雜訊）；螢幕模式一律不銳化
+                                        sharpen = if (s.leMode == LongExposureMode.STATIC_ONLY && !s.screenMode) s.sharpenAmount else 0f,
+                                        alwaysSharpen = true,
                                     ),
                                     finishProcessors(s, takenAt),
                                 )
@@ -752,6 +796,11 @@ class CameraViewModel(private val app: App) : ViewModel() {
                             onPhotoSaved(saved, "LE_${stamp}.jpg", bytes.size.toLong(), folder, s)
                             settingsRepo.lastPhotoUri = saved.uri.toString()
                             loadThumb(saved.uri)
+                            // 長曝光拍攝中不出聲，合成存檔完成時才播一次快門聲（靜音／震動／勿擾時無聲）
+                            if (leStopReason == null) {
+                                val st = settingsRepo.value
+                                c.sound.playShutter(st.shutterSound, st.shutterVolume)
+                            }
                             val label = if (s.leMode == LongExposureMode.LIGHT_TRAILS) "星軌／光軌" else "消除移動物"
                             val extra = if (saved.usedFallback) "（已改存至 DCIM/LiteCam）" else ""
                             postMessage("長曝光完成（$label・共 $taken 張）$extra")

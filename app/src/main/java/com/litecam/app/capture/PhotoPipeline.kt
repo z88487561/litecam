@@ -40,7 +40,7 @@ class PhotoPipeline(
 
     /** 對已在記憶體中的點陣圖套用後處理並編碼（會自動回收傳入的 bitmap）。 */
     fun processBitmap(bitmap: Bitmap, opt: OutputOptions, perShot: List<PhotoProcessor> = emptyList()): ByteArray =
-        encodeBitmap(bitmap, opt, processors() + perShot, applySharpen = false)
+        encodeBitmap(bitmap, opt, processors() + perShot, applySharpen = opt.alwaysSharpen && opt.sharpen > 0f)
 
     private fun encodeBitmap(
         initial: Bitmap,
