@@ -21,10 +21,10 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      # 不使用專案內的 gradlew：由 action 安裝 Gradle 8.9（與 AGP 8.7 相容）
+      # 不使用專案內的 gradlew：由 action 安裝 Gradle 8.13（與 AGP 8.13 相容）
       - uses: gradle/actions/setup-gradle@v5
         with:
-          gradle-version: 8.9
+          gradle-version: 8.13
 
       # 單元測試（不擋建置：失敗只標記步驟為失敗，APK 仍會產生；要擋建置就刪掉 continue-on-error）
       - name: Unit tests
