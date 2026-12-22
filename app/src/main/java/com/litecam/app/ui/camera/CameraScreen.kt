@@ -330,6 +330,29 @@ fun CameraScreen(
             CircleIconButton(Icons.Rounded.Settings, "設定") { onOpenSettings() }
         }
 
+        // ---------- 錄影時間 ----------
+        if (ui.videoRecording) {
+            var seconds by remember { mutableStateOf(0L) }
+            LaunchedEffect(Unit) {
+                val start = android.os.SystemClock.elapsedRealtime()
+                while (true) {
+                    seconds = (android.os.SystemClock.elapsedRealtime() - start) / 1000
+                    delay(250)
+                }
+            }
+            val h = seconds / 3600
+            val mmss = "%02d:%02d".format(seconds / 60 % 60, seconds % 60)
+            Text(
+                "● " + if (h > 0) "$h:$mmss" else mmss,
+                color = Color.White, fontSize = 16.sp,
+                modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding()
+                    .then(if (isLandscape) Modifier.navigationBarsPadding().padding(end = LandscapePanelWidth) else Modifier)
+                    .padding(top = 62.dp)
+                    .clip(RoundedCornerShape(50)).background(Color(0xCCD32F2F))
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
+            )
+        }
+
         // ---------- 快速設定面板 ----------
         AnimatedVisibility(
             visible = showQuick,
