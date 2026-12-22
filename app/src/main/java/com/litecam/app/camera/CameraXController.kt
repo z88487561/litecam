@@ -11,6 +11,8 @@ import android.util.Log
 import android.util.Rational
 import android.util.Size
 import android.view.OrientationEventListener
+import android.hardware.display.DisplayManager
+import android.view.Display
 import android.view.Surface
 import androidx.camera.camera2.interop.Camera2CameraControl
 import androidx.camera.camera2.interop.Camera2CameraInfo
@@ -202,9 +204,13 @@ class CameraXController(
             .build()
         val video = VideoCapture.withOutput(recorder)
 
-        val vw = previewView.width.coerceAtLeast(1)
-        val vh = previewView.height.coerceAtLeast(1)
-        val viewPort = ViewPort.Builder(Rational(vw, vh), previewView.display?.rotation ?: Surface.ROTATION_0)
+        // ViewPort 固定 4:3（依畫面方向），不讀 previewView 寬高：
+        // 旋轉後重新綁定時 View 可能還沒排版（寬高為 0），會被裁成 1:1。
+        val rotation = previewView.display?.rotation
+            ?: app.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)?.rotation
+            ?: Surface.ROTATION_0
+        val sideways = rotation == Surface.ROTATION_90 || rotation == Surface.ROTATION_270
+        val viewPort = ViewPort.Builder(if (sideways) Rational(4, 3) else Rational(3, 4), rotation)
             .setScaleType(ViewPort.FILL_CENTER)
             .build()
 

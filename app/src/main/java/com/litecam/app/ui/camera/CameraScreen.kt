@@ -219,80 +219,90 @@ fun CameraScreen(
         val full = s.aspect == AspectMode.FULL
 
         // ---------- 預覽 ----------
+        // 橫式：右側保留控制欄寬度，預覽以「高度」為準置中，避免撐出螢幕
+        val previewArea = if (isLandscape && !full) {
+            Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(end = 220.dp)
+        } else Modifier.fillMaxSize()
         val previewModifier = if (full) Modifier.fillMaxSize()
-        else {
-            val widthToHeight = if (isLandscape) s.aspect.den.toFloat() / s.aspect.num else s.aspect.num.toFloat() / s.aspect.den
+        else if (isLandscape) {
+            Modifier.aspectRatio(s.aspect.den.toFloat() / s.aspect.num, matchHeightConstraintsFirst = true)
+        } else {
+            val widthToHeight = s.aspect.num.toFloat() / s.aspect.den
             Modifier.statusBarsPadding().padding(top = 56.dp, start = 8.dp, end = 8.dp).fillMaxWidth()
                 .aspectRatio(widthToHeight)
         }
 
-        Box(previewModifier.clip(RectangleShape).background(Color.Black)) {
-            key(previewView) { AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize()) }
+        Box(previewArea, contentAlignment = if (isLandscape) Alignment.Center else Alignment.TopCenter) {
+            Box(previewModifier.clip(RectangleShape).background(Color.Black)) {
+                key(previewView) { AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize()) }
 
-            // 疊圖對位：固定的參考照片半透明疊在取景畫面上。
-            // 前鏡頭預覽是鏡像的；若成品不鏡像，參考圖要翻轉才會和預覽對齊。
-            ui.ghost?.let { g ->
-                val flip = s.useFrontCamera && !s.frontMirror
-                Image(
-                    bitmap = g.asImageBitmap(), contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    alpha = when (ui.ghostLevel) { 1 -> 0.3f; 2 -> 0.5f; else -> 0.7f },
-                    modifier = Modifier.fillMaxSize().scale(scaleX = if (flip) -1f else 1f, scaleY = 1f),
-                )
-            }
-
-            GridOverlay(s.grid, Modifier.fillMaxSize())
-            if (s.levelEnabled) LevelOverlay(level, Modifier.fillMaxSize())
-
-            // 手勢：點擊對焦、雙指縮放
-            Box(
-                Modifier.fillMaxSize()
-                    .pointerInput(Unit) {
-                        detectTapGestures(onTap = { off ->
-                            showQuick = false
-                            focusPoint = off; focusTick++
-                            vm.focusAt(off.x, off.y)
-                        })
-                    }
-                    .pointerInput(Unit) {
-                        detectTransformGestures { _, _, zoom, _ -> if (zoom != 1f) vm.zoomBy(zoom) }
-                    }
-            )
-
-            focusPoint?.let { FocusRing(it) }
-
-            if (ui.countdown > 0) {
-                Text(
-                    "${ui.countdown}", color = Color.White, fontSize = 96.sp,
-                    modifier = Modifier.align(Alignment.Center)
-                )
-            }
-            // 輸出設定（左上角小標籤）
-            val sizeLabel = buildString {
-                if (s.alsoSaveOriginal) append("原圖+")
-                append(if (s.targetSizeKb > 0) "~${s.targetSizeKb}KB" else "不限大小")
-                if (s.maxLongEdge > 0) append("・${s.maxLongEdge}px")
-                if (ui.pendingSaves > 0) append("・處理中 ${ui.pendingSaves}")
-            }
-            Column(
-                Modifier.align(Alignment.TopStart)
-                    .then(if (full) Modifier.statusBarsPadding().padding(top = 60.dp, start = 10.dp) else Modifier.padding(10.dp)),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                InfoChip(sizeLabel)
-                if (s.groupFolders && ui.mode == CameraMode.PHOTO) {
-                    val label = group.folder.ifEmpty { "今日第 1 組" }
-                    InfoChip("$label・${group.shots} 張")
+                // 疊圖對位：固定的參考照片半透明疊在取景畫面上。
+                // 前鏡頭預覽是鏡像的；若成品不鏡像，參考圖要翻轉才會和預覽對齊。
+                ui.ghost?.let { g ->
+                    val flip = s.useFrontCamera && !s.frontMirror
+                    Image(
+                        bitmap = g.asImageBitmap(), contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        alpha = when (ui.ghostLevel) { 1 -> 0.3f; 2 -> 0.5f; else -> 0.7f },
+                        modifier = Modifier.fillMaxSize().scale(scaleX = if (flip) -1f else 1f, scaleY = 1f),
+                    )
                 }
-                if (ui.ghostLevel > 0) InfoChip("疊圖 ${listOf(0, 30, 50, 70)[ui.ghostLevel]}%")
-                if (s.watermarkEnabled) InfoChip("浮水印")
-                if (s.screenMode) InfoChip("螢幕模式")
+
+                GridOverlay(s.grid, Modifier.fillMaxSize())
+                if (s.levelEnabled) LevelOverlay(level, Modifier.fillMaxSize())
+
+                // 手勢：點擊對焦、雙指縮放
+                Box(
+                    Modifier.fillMaxSize()
+                        .pointerInput(Unit) {
+                            detectTapGestures(onTap = { off ->
+                                showQuick = false
+                                focusPoint = off; focusTick++
+                                vm.focusAt(off.x, off.y)
+                            })
+                        }
+                        .pointerInput(Unit) {
+                            detectTransformGestures { _, _, zoom, _ -> if (zoom != 1f) vm.zoomBy(zoom) }
+                        }
+                )
+
+                focusPoint?.let { FocusRing(it) }
+
+                if (ui.countdown > 0) {
+                    Text(
+                        "${ui.countdown}", color = Color.White, fontSize = 96.sp,
+                        modifier = Modifier.align(Alignment.Center)
+                    )
+                }
+                // 輸出設定（左上角小標籤）
+                val sizeLabel = buildString {
+                    if (s.alsoSaveOriginal) append("原圖+")
+                    append(if (s.targetSizeKb > 0) "~${s.targetSizeKb}KB" else "不限大小")
+                    if (s.maxLongEdge > 0) append("・${s.maxLongEdge}px")
+                    if (ui.pendingSaves > 0) append("・處理中 ${ui.pendingSaves}")
+                }
+                Column(
+                    Modifier.align(Alignment.TopStart)
+                        .then(if (full) Modifier.statusBarsPadding().padding(top = 60.dp, start = 10.dp) else Modifier.padding(start = 10.dp, end = 10.dp, bottom = 10.dp, top = if (isLandscape) 56.dp else 10.dp)),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    InfoChip(sizeLabel)
+                    if (s.groupFolders && ui.mode == CameraMode.PHOTO) {
+                        val label = group.folder.ifEmpty { "今日第 1 組" }
+                        InfoChip("$label・${group.shots} 張")
+                    }
+                    if (ui.ghostLevel > 0) InfoChip("疊圖 ${listOf(0, 30, 50, 70)[ui.ghostLevel]}%")
+                    if (s.watermarkEnabled) InfoChip("浮水印")
+                    if (s.screenMode) InfoChip("螢幕模式")
+                }
             }
         }
 
         // ---------- 頂部列：閃光燈｜快速設定｜設定 ----------
         Row(
-            Modifier.align(Alignment.TopCenter).statusBarsPadding().fillMaxWidth().height(56.dp).padding(horizontal = 12.dp),
+            Modifier.align(Alignment.TopCenter).statusBarsPadding()
+                .then(if (isLandscape) Modifier.navigationBarsPadding().padding(end = 220.dp) else Modifier)
+                .fillMaxWidth().height(56.dp).padding(horizontal = 12.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -312,6 +322,7 @@ fun CameraScreen(
         AnimatedVisibility(
             visible = showQuick,
             modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding()
+                .then(if (isLandscape) Modifier.navigationBarsPadding().padding(end = 220.dp) else Modifier)
                 .padding(top = 60.dp, start = 12.dp, end = 12.dp),
         ) {
             QuickPanel(
@@ -347,8 +358,8 @@ fun CameraScreen(
         // （4:3、1:1 時底下本來就是黑色，漸層看不出來）
         val gradient = Modifier.background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xAA000000))))
         val controlsModifier = if (isLandscape) {
-            Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(220.dp)
-                .background(Color(0xAA000000)).navigationBarsPadding()
+            Modifier.align(Alignment.CenterEnd).fillMaxHeight()
+                .background(Color(0xAA000000)).navigationBarsPadding().width(220.dp)
                 .verticalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 8.dp)
         } else {
             Modifier.align(Alignment.BottomCenter).fillMaxWidth().then(gradient)
@@ -357,7 +368,7 @@ fun CameraScreen(
         Column(
             controlsModifier,
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp, if (isLandscape) Alignment.CenterVertically else Alignment.Top),
         ) {
             // 縮放按鈕固定放在底部控制欄最上面（模式列正上方）：
             // 不論哪種比例都和模式列、快門列在同一個 Column 裡依序排列，不會互相重疊
@@ -435,7 +446,7 @@ fun CameraScreen(
                 LocalLayoutDirection provides if (s.leftHanded) LayoutDirection.Rtl else LayoutDirection.Ltr
             ) {
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 28.dp),
+                    Modifier.fillMaxWidth().padding(horizontal = if (isLandscape) 4.dp else 28.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
