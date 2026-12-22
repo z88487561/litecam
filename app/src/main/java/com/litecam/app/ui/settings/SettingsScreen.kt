@@ -46,6 +46,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.litecam.app.camera.AspectMode
 import com.litecam.app.camera.LensManager
 import com.litecam.app.settings.GridMode
+import com.litecam.app.settings.PhotoFormat
 import com.litecam.app.settings.ShutterSoundType
 import com.litecam.app.settings.ThemeMode
 import com.litecam.app.settings.VolumeKeyAction
@@ -103,6 +104,12 @@ fun SettingsScreen(vm: CameraViewModel, onBack: () -> Unit) {
                     listOf(0f to "關閉", 0.2f to "弱", 0.4f to "中", 0.6f to "強")
                 ) { v -> vm.update { it.copy(sharpenAmount = v) } }
                 Hint("拍照輸出一律套用（不論是否縮圖），長曝光的「消除移動物」也會套用（「星軌」不套用）；「螢幕模式」開啟時不銳化。若覺得文字邊緣出現白邊，請調弱或關閉。")
+                ChoiceRow("輸出格式", s.photoFormat, PhotoFormat.values().map { it to it.label }) { v ->
+                    vm.update { it.copy(photoFormat = v) }
+                }
+                SwitchRow("移除 EXIF 隱私資訊", "移除 GPS 座標、相機型號與拍攝時間等中繼資料（僅保留方向）", s.stripExif) { v ->
+                    vm.update { it.copy(stripExif = v) }
+                }
                 SwitchRow(
                     "畫質優先（較慢）",
                     "拍照改用高品質處理並要求高品質降噪／邊緣強化，拍靜止畫面（如螢幕）可試試；快門後等待時間會變長。僅相機模式有作用，縮時與長曝光不套用",
@@ -285,7 +292,7 @@ private fun WatermarkPreview(s: com.litecam.app.settings.CameraSettings) {
     val template = when (s.watermarkTemplate) {
         WatermarkTemplate.NONE -> s.watermarkText
         WatermarkTemplate.BRAND -> "LiteCam"
-        WatermarkTemplate.LOCATION -> "地點"
+        WatermarkTemplate.LOCATION -> s.watermarkText.trim()
         WatermarkTemplate.CAMERA -> "LiteCam Camera"
     }
     val time = if (s.watermarkTime) "2026-12-22 12:08" else null

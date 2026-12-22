@@ -27,9 +27,14 @@ interface CameraController {
     fun setLut(lut: com.litecam.app.filter.Lut3D?, strength: Float)
     fun focusAt(x: Float, y: Float)
 
+    /** 長按取景畫面：在指定位置鎖定對焦與曝光（不自動取消）。 */
+    fun lockAeAfAt(x: Float, y: Float)
+    /** 解除對焦與曝光鎖定，恢復自動對焦與測光。 */
+    fun unlockAeAf()
+
     /**
      * 拍照前對畫面中心重新對焦並等待結果（最多 timeoutMs）。
-     * 3 秒內剛點擊過對焦時略過，保留使用者指定的對焦點。
+     * 3 秒內剛點擊過對焦或已鎖定 AE/AF 時略過，保留使用者指定的對焦點。
      */
     suspend fun focusBeforeCapture(timeoutMs: Long = 1500L)
 
@@ -37,5 +42,8 @@ interface CameraController {
     suspend fun capture(): File
 
     fun startVideo(file: File, audioEnabled: Boolean): Boolean
-    fun stopVideo(onStopped: (File) -> Unit)
+    fun pauseVideo(): Boolean
+    fun resumeVideo(): Boolean
+    /** 停止錄影；若錄影失敗或尚未完成即中斷，callback 傳入 null。 */
+    fun stopVideo(onStopped: (File?) -> Unit)
 }

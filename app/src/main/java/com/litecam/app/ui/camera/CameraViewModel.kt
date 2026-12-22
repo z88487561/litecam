@@ -29,6 +29,7 @@ import com.litecam.app.capture.LutProcessor
 import com.litecam.app.capture.MirrorProcessor
 import com.litecam.app.filter.LutRepository
 import com.litecam.app.capture.GroupInfo
+import com.litecam.app.capture.OutputFormat
 import com.litecam.app.capture.OutputOptions
 import com.litecam.app.capture.ScreenModeProcessor
 import com.litecam.app.capture.SizeReducer
@@ -39,6 +40,7 @@ import com.litecam.app.filter.Filters
 import com.litecam.app.gallery.GalleryItem
 import com.litecam.app.util.ImageLoader
 import com.litecam.app.filter.ScenePresets
+import com.litecam.app.settings.PhotoFormat
 import com.litecam.app.settings.SceneMode
 import com.litecam.app.settings.ShutterSoundType
 import com.litecam.app.settings.CameraSettings
@@ -119,6 +121,8 @@ data class CameraUiState(
     /** 0 = 關；1/2/3 = 30%/50%/70% 不透明度。 */
     val ghostLevel: Int = 0,
     val videoRecording: Boolean = false,
+    val videoPaused: Boolean = false,
+    val aeAfLocked: Boolean = false,
 ) {
     val busyRecording: Boolean get() = tl.running || le.running || le.processing || videoRecording
 }
@@ -163,8 +167,9 @@ class CameraViewModel(private val app: App) : ViewModel() {
     private var exposureHideJob: Job? = null
     @Volatile private var inSettings = false
     @Volatile private var fullAspectRatio = 9f / 16f
-    @Volatile private var galleryCache: List<GalleryItem>? = null
-    @Volatile private var galleryCacheTreeUri: String? = null
+    private val galleryLock = Any()
+    private var galleryCache: List<GalleryItem>? = null
+    private var galleryCacheTreeUri: String? = null
 
     init {
         // 匯入過的 LUT 清單
@@ -253,6 +258,7 @@ class CameraViewModel(private val app: App) : ViewModel() {
             if ((_ui.value.tl.running && s.tlLockParams) || (_ui.value.le.running && s.leLockParams)) {
                 camera.setCaptureLock(true)
             }
+            _ui.update { it.copy(aeAfLocked = false) }
         } catch (e: Exception) {
             Log.e(TAG, "bind failed", e)
             postMessage("相機啟動失敗")
@@ -264,7 +270,7 @@ class CameraViewModel(private val app: App) : ViewModel() {
         countdownJob?.cancel()
         burstJob?.cancel()
         singleCaptureJob?.cancel()   // 避免相機關掉後才失敗，誤顯示「拍攝失敗」
-        _ui.update { it.copy(countdown = 0) }
+        _ui.update { it.copy(countdown = 0, aeAfLocked = false) }
         camera.unbind()
     }
 
@@ -278,9 +284,23 @@ class CameraViewModel(private val app: App) : ViewModel() {
     // ---------- 相機控制 ----------
     fun focusAt(x: Float, y: Float) {
         camera.focusAt(x, y)
-        _ui.update { it.copy(showExposure = true) }
+        _ui.update { it.copy(showExposure = true, aeAfLocked = false) }
         exposureHideJob?.cancel()
         exposureHideJob = viewModelScope.launch { delay(3500); _ui.update { it.copy(showExposure = false) } }
+    }
+
+    fun lockAeAfAt(x: Float, y: Float) {
+        camera.lockAeAfAt(x, y)
+        _ui.update { it.copy(showExposure = true, aeAfLocked = true) }
+        exposureHideJob?.cancel()
+        exposureHideJob = viewModelScope.launch { delay(3500); _ui.update { it.copy(showExposure = false) } }
+        postMessage("已鎖定對焦與曝光")
+    }
+
+    fun unlockAeAf() {
+        camera.unlockAeAf()
+        _ui.update { it.copy(aeAfLocked = false) }
+        postMessage("已解除對焦與曝光鎖定")
     }
 
     fun setExposure(index: Int) {
@@ -294,7 +314,15 @@ class CameraViewModel(private val app: App) : ViewModel() {
 
     fun toggleCamera() {
         if (_ui.value.videoRecording) return   // 重新綁定會中斷錄影
-        update { it.copy(useFrontCamera = !it.useFrontCamera) }
+        _ui.update { it.copy(aeAfLocked = false) }
+        update {
+            val nextFront = !it.useFrontCamera
+            it.copy(
+                useFrontCamera = nextFront,
+                // 切到前鏡頭時自動關閉常亮手電筒，避免切回後鏡頭時突然亮起
+                flash = if (nextFront && it.flash == FlashSetting.TORCH) FlashSetting.OFF else it.flash,
+            )
+        }
     }
 
     fun cycleFlash() {
@@ -480,41 +508,47 @@ class CameraViewModel(private val app: App) : ViewModel() {
     fun startVideo(audioEnabled: Boolean = false) {
         val file = File(app.cacheDir, "video_${System.currentTimeMillis()}.mp4")
         if (!camera.startVideo(file, audioEnabled)) {
+            file.delete()
             postMessage("無法開始錄影")
             return
         }
-        _ui.update { it.copy(videoRecording = true) }
+        _ui.update { it.copy(videoRecording = true, videoPaused = false) }
+    }
+
+    fun toggleVideoPause() {
+        val st = _ui.value
+        if (!st.videoRecording) return
+        if (st.videoPaused) {
+            if (camera.resumeVideo()) _ui.update { it.copy(videoPaused = false) }
+        } else {
+            if (camera.pauseVideo()) _ui.update { it.copy(videoPaused = true) }
+        }
     }
 
     private fun stopVideo() {
         camera.stopVideo { file ->
+            if (file == null) {
+                _ui.update { it.copy(videoRecording = false, videoPaused = false) }
+                postMessage("錄影未完成或發生錯誤")
+                return@stopVideo
+            }
+            val s = settingsRepo.value
             viewModelScope.launch(Dispatchers.IO) {
                 try {
                     val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-                    val values = ContentValues().apply {
-                        put(MediaStore.Video.Media.DISPLAY_NAME, "LV_$stamp.mp4")
-                        put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-                        put(MediaStore.Video.Media.RELATIVE_PATH, "DCIM/LiteCam")
-                        put(MediaStore.Video.Media.IS_PENDING, 1)
-                    }
-                    val uri = app.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
-                        ?: error("無法建立影片檔案")
-                    app.contentResolver.openOutputStream(uri)?.use { output ->
-                        file.inputStream().use { input -> input.copyTo(output) }
-                    } ?: error("無法寫入影片")
-                    app.contentResolver.update(uri, ContentValues().apply {
-                        put(MediaStore.Video.Media.IS_PENDING, 0)
-                    }, null, null)
-                    settingsRepo.lastPhotoUri = uri.toString()
-                    loadThumb(uri)
+                    val name = "LV_$stamp.mp4"
+                    val folder = if (s.groupFolders) settingsRepo.groups.claim(today()) else null
+                    val saved = c.saver.saveFile(file, name, s.saveTreeUri, folder)
+                    settingsRepo.lastPhotoUri = saved.uri.toString()
+                    loadThumb(saved.uri)
                     invalidateGalleryCache()
-                    postMessage("影片已儲存")
+                    postMessage(if (saved.usedFallback) "影片已改存至 DCIM/LiteCam" else "影片已儲存")
                 } catch (e: Exception) {
                     Log.e(TAG, "video save failed", e)
                     postMessage("影片存檔失敗")
                 } finally {
                     file.delete()
-                    _ui.update { it.copy(videoRecording = false) }
+                    _ui.update { it.copy(videoRecording = false, videoPaused = false) }
                 }
             }
         }
@@ -776,7 +810,9 @@ class CameraViewModel(private val app: App) : ViewModel() {
                     }
 
                     withContext(Dispatchers.Default + NonCancellable) {
-                        var bmp = SizeReducer.decodeOriented(frameFile, s.maxLongEdge)
+                        // 原生解析度時加上安全上限，避免高畫素感光元件造成 OOM 或暫存爆量
+                        val safeEdge = if (s.maxLongEdge > 0) minOf(s.maxLongEdge, MAX_LONG_EXPOSURE_EDGE) else MAX_LONG_EXPOSURE_EDGE
+                        var bmp = SizeReducer.decodeOriented(frameFile, safeEdge)
                         try {
                             for (p in preCropProcessors(s, aspectRatio)) {
                                 val next = p.process(bmp)
@@ -842,6 +878,7 @@ class CameraViewModel(private val app: App) : ViewModel() {
                                 }
                             }
                             accPixels = null
+                            val outFormat = s.photoFormat.toOutputFormat()
                             val bytes = withContext(Dispatchers.Default) {
                                 c.pipeline.processBitmap(
                                     combined,
@@ -852,16 +889,19 @@ class CameraViewModel(private val app: App) : ViewModel() {
                                         // 「星軌／光軌」不銳化（會放大雜訊）；螢幕模式一律不銳化
                                         sharpen = if (s.leMode == LongExposureMode.STATIC_ONLY && !s.screenMode) s.sharpenAmount else 0f,
                                         alwaysSharpen = true,
+                                        format = outFormat,
+                                        stripExif = s.stripExif,
                                     ),
                                     finishProcessors(s, takenAt),
                                 )
                             }
                             val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(takenAt))
                             val folder = if (s.groupFolders) settingsRepo.groups.claim(today()) else null
+                            val outName = "LE_${stamp}.${s.photoFormat.ext}"
                             val saved = withContext(Dispatchers.IO) {
-                                c.saver.save(bytes, "LE_${stamp}.jpg", s.saveTreeUri, folder)
+                                c.saver.save(bytes, outName, s.saveTreeUri, folder)
                             }
-                            onPhotoSaved(saved, "LE_${stamp}.jpg", bytes.size.toLong(), folder, s)
+                            onPhotoSaved(saved, outName, bytes.size.toLong(), folder, s)
                             settingsRepo.lastPhotoUri = saved.uri.toString()
                             loadThumb(saved.uri)
                             // 長曝光拍攝中不出聲，合成存檔完成時才播一次快門聲（靜音／震動／勿擾時無聲）
@@ -961,7 +1001,7 @@ class CameraViewModel(private val app: App) : ViewModel() {
             val notices = mutableListOf<String>()
             if (s.alsoSaveOriginal) {
                 try {
-                    val original = c.saver.save(tmp.readBytes(), "${name}_orig.jpg", s.saveTreeUri, job.folder)
+                    val original = c.saver.saveFile(tmp, "${name}_orig.jpg", s.saveTreeUri, job.folder)
                     if (original.usedFallback) notices += "原圖已改存至 DCIM/LiteCam"
                 } catch (e: Exception) {
                     Log.e(TAG, "original photo save failed", e)
@@ -979,11 +1019,14 @@ class CameraViewModel(private val app: App) : ViewModel() {
                     sharpen = if (s.screenMode) 0f else s.sharpenAmount,
                     // 相機端已縮到目標解析度時 PhotoPipeline 不會判定「有縮圖」，所以拍照一律銳化
                     alwaysSharpen = true,
+                    format = s.photoFormat.toOutputFormat(),
+                    stripExif = s.stripExif,
                 ),
                 perShot
             )
-            val saved = c.saver.save(bytes, "$name.jpg", s.saveTreeUri, job.folder)
-            onPhotoSaved(saved, "$name.jpg", bytes.size.toLong(), job.folder, s)
+            val outName = "$name.${s.photoFormat.ext}"
+            val saved = c.saver.save(bytes, outName, s.saveTreeUri, job.folder)
+            onPhotoSaved(saved, outName, bytes.size.toLong(), job.folder, s)
             settingsRepo.lastPhotoUri = saved.uri.toString()
             loadThumb(saved.uri)
             if (saved.usedFallback) notices += "照片已改存至 DCIM/LiteCam"
@@ -1010,7 +1053,7 @@ class CameraViewModel(private val app: App) : ViewModel() {
             val templateText = when (s.watermarkTemplate) {
                 com.litecam.app.settings.WatermarkTemplate.NONE -> s.watermarkText
                 com.litecam.app.settings.WatermarkTemplate.BRAND -> "LiteCam"
-                com.litecam.app.settings.WatermarkTemplate.LOCATION -> "地點"
+                com.litecam.app.settings.WatermarkTemplate.LOCATION -> s.watermarkText.trim()
                 com.litecam.app.settings.WatermarkTemplate.CAMERA -> "LiteCam Camera"
             }
             val lines = WatermarkText.lines(s.watermarkTime, templateText, takenAt)
@@ -1051,16 +1094,14 @@ class CameraViewModel(private val app: App) : ViewModel() {
     }
 
     // ---------- 相簿 ----------
-    fun cachedGallery(): List<GalleryItem>? =
+    fun cachedGallery(): List<GalleryItem>? = synchronized(galleryLock) {
         if (galleryCacheTreeUri == settingsRepo.value.saveTreeUri) galleryCache else null
+    }
 
-    fun invalidateGalleryCache() { galleryCache = null }
+    fun invalidateGalleryCache() = synchronized(galleryLock) { galleryCache = null }
 
     /** 存檔後把新照片直接插進相簿快取最前面，開啟相簿時不會先看到空白／轉圈。 */
-    @Synchronized
     private fun onPhotoSaved(saved: com.litecam.app.capture.SaveResult, name: String, bytes: Long, folder: String?, s: CameraSettings) {
-        val cache = galleryCache
-        if (cache == null || galleryCacheTreeUri != s.saveTreeUri) return
         val sub = folder?.takeIf { it.isNotEmpty() }
         val inCustomFolder = s.saveTreeUri != null && !saved.usedFallback
         val label = if (inCustomFolder) {
@@ -1068,14 +1109,20 @@ class CameraViewModel(private val app: App) : ViewModel() {
         } else {
             "DCIM/LiteCam/" + (sub?.plus("/") ?: "")
         }
-        galleryCache = listOf(GalleryItem(saved.uri, name, System.currentTimeMillis(), bytes, label)) + cache
+        synchronized(galleryLock) {
+            val cache = galleryCache
+            if (cache == null || galleryCacheTreeUri != s.saveTreeUri) return
+            galleryCache = listOf(GalleryItem(saved.uri, name, System.currentTimeMillis(), bytes, label)) + cache
+        }
     }
 
     suspend fun loadGallery(): List<GalleryItem> = withContext(Dispatchers.IO) {
         val tree = settingsRepo.value.saveTreeUri
-        c.gallery.list(tree).also {
-            galleryCacheTreeUri = tree
-            galleryCache = it
+        c.gallery.list(tree).also { items ->
+            synchronized(galleryLock) {
+                galleryCacheTreeUri = tree
+                galleryCache = items
+            }
         }
     }
 
@@ -1083,9 +1130,12 @@ class CameraViewModel(private val app: App) : ViewModel() {
     suspend fun deletePhoto(item: GalleryItem): Boolean = withContext(Dispatchers.IO) {
         val ok = c.gallery.delete(item)
         if (ok) {
-            galleryCache = galleryCache?.filterNot { it.uri == item.uri }
+            val nextList = synchronized(galleryLock) {
+                galleryCache = galleryCache?.filterNot { it.uri == item.uri }
+                galleryCache
+            }
             if (settingsRepo.lastPhotoUri == item.uri.toString()) {
-                val next = (galleryCache ?: c.gallery.list(settingsRepo.value.saveTreeUri)).firstOrNull()
+                val next = (nextList ?: c.gallery.list(settingsRepo.value.saveTreeUri)).firstOrNull()
                 settingsRepo.lastPhotoUri = next?.uri?.toString()
                 if (next != null) loadThumb(next.uri) else _ui.update { it.copy(thumb = null) }
             }
@@ -1145,12 +1195,18 @@ class CameraViewModel(private val app: App) : ViewModel() {
         camera.unbind()
     }
 
+    private fun PhotoFormat.toOutputFormat(): OutputFormat = when (this) {
+        PhotoFormat.JPEG -> OutputFormat.JPEG
+        PhotoFormat.WEBP -> OutputFormat.WEBP
+    }
+
     companion object {
         private const val TAG = "LiteCam"
         private const val MAX_BURST = 30
         private const val MAX_PENDING_SAVES = 6
         private const val SAVE_WORKERS = 2
         private const val CAPTURE_TIMEOUT_MS = 10_000L
+        private const val MAX_LONG_EXPOSURE_EDGE = 2560
 
         val Factory = viewModelFactory {
             initializer { CameraViewModel(this[APPLICATION_KEY] as App) }

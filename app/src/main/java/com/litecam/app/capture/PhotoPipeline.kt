@@ -13,11 +13,14 @@ data class OutputOptions(
     val sharpen: Float = 0.4f,
     /** true：不論有沒有縮圖都銳化（相機拍照用；相機端縮圖的成品也會變軟）。螢幕模式請把 [sharpen] 設 0。 */
     val alwaysSharpen: Boolean = false,
-    /** true：即使大小與尺寸都已符合，也一定重新編碼成 JPEG（來源可能是 PNG／HEIC 等）。 */
+    /** true：即使大小與尺寸都已符合，也一定重新編碼（來源可能是 PNG／HEIC 等）。 */
     val forceEncode: Boolean = false,
+    val format: OutputFormat = OutputFormat.JPEG,
+    /** true：移除 GPS、機型、拍攝時間等 EXIF 隱私資訊（僅保留方向）。 */
+    val stripExif: Boolean = false,
 )
 
-/** 暫存 JPEG →（解碼轉正 → 後處理 → 縮檔）→ 最終 JPEG bytes。 */
+/** 暫存 JPEG →（解碼轉正 → 後處理 → 縮檔）→ 最終影像 bytes。 */
 class PhotoPipeline(
     private val processors: () -> List<PhotoProcessor> = { emptyList() },
 ) {
@@ -30,9 +33,12 @@ class PhotoPipeline(
         val needShrink = maxBytes > 0 && src.length() > maxBytes
 
         val needSharpen = opt.sharpen > 0f && (needResize || opt.alwaysSharpen)
+        val mustEncode = opt.forceEncode || opt.format != OutputFormat.JPEG
 
-        // 已符合條件：原檔直接輸出（保留 EXIF，也最省時間）
-        if (procs.isEmpty() && !needResize && !needShrink && !needSharpen && !opt.forceEncode) return src.readBytes()
+        // 已符合條件：原檔直接輸出（保留 EXIF 或僅移除隱私欄位，最省時間）
+        if (procs.isEmpty() && !needResize && !needShrink && !needSharpen && !mustEncode) {
+            return if (opt.stripExif) SizeReducer.stripExif(src) else src.readBytes()
+        }
 
         val bmp = SizeReducer.decodeOriented(src, opt.maxLongEdge)
         return encodeBitmap(bmp, opt, procs, applySharpen = needSharpen)
@@ -51,7 +57,7 @@ class PhotoPipeline(
         var bmp = initial
         try {
             // 先銳化、再做其餘處理：浮水印等疊在最上層的東西不會被一起銳化；
-            // 之後只做「一次」JPEG 編碼
+            // 之後只做「一次」影像編碼
             if (applySharpen && opt.sharpen > 0f) {
                 val sharpened = Sharpen.apply(bmp, opt.sharpen)
                 if (sharpened !== bmp) bmp.recycle()
@@ -62,7 +68,7 @@ class PhotoPipeline(
                 if (next !== bmp) bmp.recycle()
                 bmp = next
             }
-            return SizeReducer.encode(bmp, opt.targetBytes)
+            return SizeReducer.encode(bmp, opt.targetBytes, opt.format)
         } finally {
             bmp.recycle()
         }

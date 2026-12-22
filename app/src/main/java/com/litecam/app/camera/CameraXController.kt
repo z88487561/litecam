@@ -78,7 +78,7 @@ class CameraXController(
     private var videoCapture: VideoCapture<Recorder>? = null
     private var recording: Recording? = null
     private var videoFile: File? = null
-    private var videoStoppedCallback: ((File) -> Unit)? = null
+    private var videoStoppedCallback: ((File?) -> Unit)? = null
     private var previewRef: WeakReference<PreviewView>? = null
 
     private var zoomLive: LiveData<ZoomState>? = null
@@ -95,6 +95,7 @@ class CameraXController(
     }
 
     @Volatile private var lastTapFocusAt = 0L
+    @Volatile private var aeAfLocked = false
 
     private val _info = MutableStateFlow(CameraInfoState())
     override val info: StateFlow<CameraInfoState> = _info.asStateFlow()
@@ -315,12 +316,17 @@ class CameraXController(
         boundOwner?.lifecycle?.removeObserver(orientationLifecycleObserver)
         boundOwner = null
         orientationListener.disable()
+        aeAfLocked = false
         provider?.unbindAll()
         camera = null
         imageCapture = null
         videoCapture = null
         recording?.stop()
         recording = null
+        videoStoppedCallback?.let { cb ->
+            videoStoppedCallback = null
+            cb(null)
+        }
     }
 
     override fun setFlash(mode: FlashSetting) {
@@ -368,6 +374,7 @@ class CameraXController(
     override fun focusAt(x: Float, y: Float) {
         val pv = previewRef?.get() ?: return
         val cam = camera ?: return
+        aeAfLocked = false
         val point = pv.meteringPointFactory.createPoint(x, y)
         val action = FocusMeteringAction.Builder(
             point, FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
@@ -376,10 +383,28 @@ class CameraXController(
         lastTapFocusAt = SystemClock.elapsedRealtime()
     }
 
+    override fun lockAeAfAt(x: Float, y: Float) {
+        val pv = previewRef?.get() ?: return
+        val cam = camera ?: return
+        val point = pv.meteringPointFactory.createPoint(x, y)
+        val action = FocusMeteringAction.Builder(
+            point, FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
+        ).disableAutoCancel().build()
+        cam.cameraControl.startFocusAndMetering(action)
+        aeAfLocked = true
+        lastTapFocusAt = SystemClock.elapsedRealtime()
+    }
+
+    override fun unlockAeAf() {
+        aeAfLocked = false
+        lastTapFocusAt = 0L
+        camera?.cameraControl?.cancelFocusAndMetering()
+    }
+
     override suspend fun focusBeforeCapture(timeoutMs: Long) {
         val pv = previewRef?.get() ?: return
         val cam = camera ?: return
-        if (SystemClock.elapsedRealtime() - lastTapFocusAt < TAP_FOCUS_HOLD_MS) return   // 保留使用者點選的對焦點
+        if (aeAfLocked || SystemClock.elapsedRealtime() - lastTapFocusAt < TAP_FOCUS_HOLD_MS) return   // 保留使用者鎖定或點選的對焦點
         if (pv.width <= 0 || pv.height <= 0) return
         val point = pv.meteringPointFactory.createPoint(pv.width / 2f, pv.height / 2f)
         val action = FocusMeteringAction.Builder(
@@ -431,8 +456,12 @@ class CameraXController(
                     val callback = videoStoppedCallback
                     videoStoppedCallback = null
                     recording = null
-                    if (event.error != VideoRecordEvent.Finalize.ERROR_NONE) file.delete()
-                    else callback?.invoke(file)
+                    if (event.error != VideoRecordEvent.Finalize.ERROR_NONE) {
+                        file.delete()
+                        callback?.invoke(null)
+                    } else {
+                        callback?.invoke(file)
+                    }
                 }
             }
             true
@@ -443,9 +472,26 @@ class CameraXController(
         }
     }
 
-    override fun stopVideo(onStopped: (File) -> Unit) {
+    override fun pauseVideo(): Boolean {
+        val r = recording ?: return false
+        r.pause()
+        return true
+    }
+
+    override fun resumeVideo(): Boolean {
+        val r = recording ?: return false
+        r.resume()
+        return true
+    }
+
+    override fun stopVideo(onStopped: (File?) -> Unit) {
+        val r = recording
+        if (r == null) {
+            onStopped(null)
+            return
+        }
         videoStoppedCallback = onStopped
-        recording?.stop()
+        r.stop()
     }
 
     private companion object {

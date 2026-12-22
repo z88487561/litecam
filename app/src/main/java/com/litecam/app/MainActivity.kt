@@ -47,7 +47,8 @@ class MainActivity : ComponentActivity() {
 
     /** 相機權限狀態；onResume 會重新檢查（使用者可能剛從系統設定授權回來）。 */
     private var granted by mutableStateOf(false)
-    /** 已經跳出過一次系統授權視窗（用來判斷「被永久拒絕」）。 */
+    private val permPrefs by lazy { getSharedPreferences("litecam_perm", MODE_PRIVATE) }
+    /** 已經跳出過一次系統授權視窗（持久化，用來判斷「被永久拒絕」）。 */
     private var askedOnce by mutableStateOf(false)
 
     private fun hasCameraPermission() =
@@ -97,6 +98,7 @@ class MainActivity : ComponentActivity() {
         }
         enableEdgeToEdge()
         granted = hasCameraPermission()
+        askedOnce = permPrefs.getBoolean("askedCamera", false)
         setContent {
             val settings by vm.settings.collectAsStateWithLifecycle()
             LiteCamTheme(settings.themeMode) { Root() }
@@ -108,6 +110,7 @@ class MainActivity : ComponentActivity() {
         val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
             granted = it
             askedOnce = true
+            permPrefs.edit().putBoolean("askedCamera", true).apply()
         }
         val microphoneLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
             vm.startVideo(allowed)

@@ -3,12 +3,15 @@ package com.litecam.app.capture
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
+import android.os.Build
 import androidx.exifinterface.media.ExifInterface
 import java.io.ByteArrayOutputStream
 import java.io.File
 import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.roundToInt
+
+enum class OutputFormat { JPEG, WEBP, PNG }
 
 object SizeReducer {
     const val INITIAL_QUALITY = 75
@@ -86,8 +89,10 @@ object SizeReducer {
      * 第 3 步以「估算品質 + 內插」逼近，結果與逐步二分搜尋相同（取仍在上限內的最高品質），
      * 但平均只需約 2 次額外編碼（二分搜尋約 5 次）。
      */
-    fun encode(source: Bitmap, targetBytes: Long): ByteArray =
-        encode(source, targetBytes) { bmp, quality -> compress(bmp, quality) }
+    fun encode(source: Bitmap, targetBytes: Long, format: OutputFormat = OutputFormat.JPEG): ByteArray {
+        if (format == OutputFormat.PNG) return compress(source, 100, OutputFormat.PNG)
+        return encode(source, targetBytes) { bmp, quality -> compress(bmp, quality, format) }
+    }
 
     internal inline fun encode(
         source: Bitmap,
@@ -150,9 +155,63 @@ object SizeReducer {
         return guess.roundToInt().coerceIn(lo + 1, hi - 1)
     }
 
-    private fun compress(b: Bitmap, quality: Int): ByteArray {
+    private fun compress(b: Bitmap, quality: Int, format: OutputFormat = OutputFormat.JPEG): ByteArray {
         val out = ByteArrayOutputStream(256 * 1024)
-        b.compress(Bitmap.CompressFormat.JPEG, quality, out)
+        val fmt = when (format) {
+            OutputFormat.JPEG -> Bitmap.CompressFormat.JPEG
+            OutputFormat.PNG -> Bitmap.CompressFormat.PNG
+            OutputFormat.WEBP -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                Bitmap.CompressFormat.WEBP_LOSSY
+            } else {
+                @Suppress("DEPRECATION")
+                Bitmap.CompressFormat.WEBP
+            }
+        }
+        b.compress(fmt, quality, out)
         return out.toByteArray()
     }
+
+    /** 清除原檔中的 GPS、裝置、時間等隱私 EXIF 標籤，僅保留方向標籤避免圖片轉向錯誤。 */
+    fun stripExif(src: File): ByteArray {
+        val tmp = File.createTempFile("exif_", ".jpg", src.parentFile)
+        return try {
+            src.copyTo(tmp, overwrite = true)
+            val exif = ExifInterface(tmp.path)
+            for (tag in PRIVACY_EXIF_TAGS) {
+                exif.setAttribute(tag, null)
+            }
+            exif.saveAttributes()
+            tmp.readBytes()
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    private val PRIVACY_EXIF_TAGS = arrayOf(
+        ExifInterface.TAG_GPS_LATITUDE,
+        ExifInterface.TAG_GPS_LATITUDE_REF,
+        ExifInterface.TAG_GPS_LONGITUDE,
+        ExifInterface.TAG_GPS_LONGITUDE_REF,
+        ExifInterface.TAG_GPS_ALTITUDE,
+        ExifInterface.TAG_GPS_ALTITUDE_REF,
+        ExifInterface.TAG_GPS_TIMESTAMP,
+        ExifInterface.TAG_GPS_DATESTAMP,
+        ExifInterface.TAG_GPS_PROCESSING_METHOD,
+        ExifInterface.TAG_MAKE,
+        ExifInterface.TAG_MODEL,
+        ExifInterface.TAG_SOFTWARE,
+        ExifInterface.TAG_DATETIME,
+        ExifInterface.TAG_DATETIME_ORIGINAL,
+        ExifInterface.TAG_DATETIME_DIGITIZED,
+        ExifInterface.TAG_SUBSEC_TIME,
+        ExifInterface.TAG_SUBSEC_TIME_ORIGINAL,
+        ExifInterface.TAG_SUBSEC_TIME_DIGITIZED,
+        ExifInterface.TAG_USER_COMMENT,
+        ExifInterface.TAG_IMAGE_UNIQUE_ID,
+        ExifInterface.TAG_CAMERA_OWNER_NAME,
+        ExifInterface.TAG_BODY_SERIAL_NUMBER,
+        ExifInterface.TAG_LENS_MAKE,
+        ExifInterface.TAG_LENS_MODEL,
+        ExifInterface.TAG_LENS_SERIAL_NUMBER,
+    )
 }

@@ -239,6 +239,44 @@ class PhotoPipelineTest {
         assertTrue("light side should get lighter: $lightSide", lightSide > 0xc0)
     }
 
+    @Test
+    fun stripExifRemovesPrivacyTagsButKeepsOrientation() {
+        val source = createJpeg(320, 240)
+        val exif = androidx.exifinterface.media.ExifInterface(source.path)
+        exif.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_MODEL, "TestPhone")
+        exif.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_GPS_LATITUDE, "25/1,2/1,3/1")
+        exif.setAttribute(
+            androidx.exifinterface.media.ExifInterface.TAG_ORIENTATION,
+            androidx.exifinterface.media.ExifInterface.ORIENTATION_ROTATE_90.toString(),
+        )
+        exif.saveAttributes()
+
+        val stripped = PhotoPipeline().process(source, OutputOptions(targetBytes = 0, maxLongEdge = 0, stripExif = true))
+        val outFile = File.createTempFile("litecam-stripped-", ".jpg").also { it.writeBytes(stripped); files += it }
+        val outExif = androidx.exifinterface.media.ExifInterface(outFile.path)
+
+        assertEquals(null, outExif.getAttribute(androidx.exifinterface.media.ExifInterface.TAG_MODEL))
+        assertEquals(null, outExif.getAttribute(androidx.exifinterface.media.ExifInterface.TAG_GPS_LATITUDE))
+        assertEquals(
+            androidx.exifinterface.media.ExifInterface.ORIENTATION_ROTATE_90,
+            outExif.getAttributeInt(
+                androidx.exifinterface.media.ExifInterface.TAG_ORIENTATION,
+                androidx.exifinterface.media.ExifInterface.ORIENTATION_NORMAL,
+            ),
+        )
+    }
+
+    @Test
+    fun encodesWebpAndPngFormats() {
+        val source = createJpeg(160, 120)
+
+        val webp = PhotoPipeline().process(source, OutputOptions(targetBytes = 100 * 1024L, format = OutputFormat.WEBP))
+        assertTrue(webp.size >= 12 && webp[0] == 'R'.code.toByte() && webp[1] == 'I'.code.toByte() && webp[8] == 'W'.code.toByte())
+
+        val png = PhotoPipeline().process(source, OutputOptions(targetBytes = 0, format = OutputFormat.PNG))
+        assertTrue(png.size >= 8 && png[0] == 0x89.toByte() && png[1] == 'P'.code.toByte() && png[2] == 'N'.code.toByte())
+    }
+
     private fun createJpeg(width: Int, height: Int, smooth: Boolean = false): File {
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val pixels = IntArray(width * height)

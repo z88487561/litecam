@@ -18,6 +18,11 @@ enum class VideoSizePreset(val label: String) {
     SMALL("小"), MEDIUM("中"), LARGE("大")
 }
 
+enum class PhotoFormat(val label: String, val ext: String, val mime: String) {
+    JPEG("JPEG", "jpg", "image/jpeg"),
+    WEBP("WebP", "webp", "image/webp"),
+}
+
 enum class WatermarkTemplate(val label: String) {
     NONE("無模板"), BRAND("品牌"), LOCATION("地點"), CAMERA("相機")
 }
@@ -54,6 +59,8 @@ data class CameraSettings(
     val alsoSaveOriginal: Boolean = false,
     /** 輸出銳化強度 0..1（0 = 關）。「螢幕模式」開啟時一律不銳化。 */
     val sharpenAmount: Float = 0.4f,
+    val photoFormat: PhotoFormat = PhotoFormat.JPEG,
+    val stripExif: Boolean = false,
     val saveTreeUri: String? = null,
     // 介面
     val themeMode: ThemeMode = ThemeMode.SYSTEM,

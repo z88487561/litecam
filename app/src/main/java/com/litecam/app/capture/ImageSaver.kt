@@ -7,16 +7,20 @@ import android.provider.MediaStore
 import android.util.Log
 import androidx.documentfile.provider.DocumentFile
 import android.provider.DocumentsContract
+import java.io.File
 import java.io.IOException
+import java.io.InputStream
 
 data class SaveResult(val uri: Uri, val usedFallback: Boolean)
 
 internal interface ImageStorage {
     fun createTreeFile(tree: Uri, name: String, folder: String?): Uri?
     fun writeTreeFile(uri: Uri, bytes: ByteArray)
+    fun writeTreeStream(uri: Uri, input: InputStream) { writeTreeFile(uri, input.readBytes()) }
     fun deleteTreeFile(uri: Uri): Boolean
     fun insertMediaStore(name: String, folder: String?): Uri?
     fun writeMediaStore(uri: Uri, bytes: ByteArray)
+    fun writeMediaStream(uri: Uri, input: InputStream) { writeMediaStore(uri, input.readBytes()) }
     fun publishMediaStore(uri: Uri): Boolean
     fun deleteMediaStore(uri: Uri): Boolean
 }
@@ -32,26 +36,54 @@ class ImageSaver internal constructor(private val storage: ImageStorage) {
         val sub = folder?.let(::sanitizeFolder)?.takeIf { it.isNotEmpty() }
         if (treeUri != null) {
             try {
-                val uri = saveToTree(bytes, displayName, Uri.parse(treeUri), sub)
+                val uri = saveToTree(displayName, Uri.parse(treeUri), sub) { storage.writeTreeFile(it, bytes) }
                 return SaveResult(uri, usedFallback = false)
             } catch (treeError: Exception) {
                 Log.w(TAG, "Custom folder save failed; falling back to DCIM/LiteCam", treeError)
                 try {
-                    return SaveResult(saveToMediaStore(bytes, displayName, sub), usedFallback = true)
+                    return SaveResult(saveToMediaStore(displayName, sub) { storage.writeMediaStore(it, bytes) }, usedFallback = true)
                 } catch (fallbackError: Exception) {
                     fallbackError.addSuppressed(treeError)
                     throw fallbackError
                 }
             }
         }
-        return SaveResult(saveToMediaStore(bytes, displayName, sub), usedFallback = false)
+        return SaveResult(saveToMediaStore(displayName, sub) { storage.writeMediaStore(it, bytes) }, usedFallback = false)
     }
 
-    private fun saveToTree(bytes: ByteArray, name: String, tree: Uri, folder: String?): Uri {
+    /** 串流寫入檔案（適用於原圖保留、影片等大檔，避免一次讀進記憶體）。 */
+    fun saveFile(file: File, displayName: String, treeUri: String?, folder: String? = null): SaveResult {
+        val sub = folder?.let(::sanitizeFolder)?.takeIf { it.isNotEmpty() }
+        if (treeUri != null) {
+            try {
+                val uri = saveToTree(displayName, Uri.parse(treeUri), sub) { dst ->
+                    file.inputStream().use { input -> storage.writeTreeStream(dst, input) }
+                }
+                return SaveResult(uri, usedFallback = false)
+            } catch (treeError: Exception) {
+                Log.w(TAG, "Custom folder save failed; falling back to DCIM/LiteCam", treeError)
+                try {
+                    val uri = saveToMediaStore(displayName, sub) { dst ->
+                        file.inputStream().use { input -> storage.writeMediaStream(dst, input) }
+                    }
+                    return SaveResult(uri, usedFallback = true)
+                } catch (fallbackError: Exception) {
+                    fallbackError.addSuppressed(treeError)
+                    throw fallbackError
+                }
+            }
+        }
+        val uri = saveToMediaStore(displayName, sub) { dst ->
+            file.inputStream().use { input -> storage.writeMediaStream(dst, input) }
+        }
+        return SaveResult(uri, usedFallback = false)
+    }
+
+    private inline fun saveToTree(name: String, tree: Uri, folder: String?, writeFn: (Uri) -> Unit): Uri {
         val uri = storage.createTreeFile(tree, name, folder)
             ?: throw IOException("無法在自訂資料夾建立檔案")
         try {
-            storage.writeTreeFile(uri, bytes)
+            writeFn(uri)
             return uri
         } catch (error: Exception) {
             try {
@@ -63,10 +95,10 @@ class ImageSaver internal constructor(private val storage: ImageStorage) {
         }
     }
 
-    private fun saveToMediaStore(bytes: ByteArray, name: String, folder: String?): Uri {
+    private inline fun saveToMediaStore(name: String, folder: String?, writeFn: (Uri) -> Unit): Uri {
         val uri = storage.insertMediaStore(name, folder) ?: throw IOException("無法建立照片檔案")
         try {
-            storage.writeMediaStore(uri, bytes)
+            writeFn(uri)
             if (!storage.publishMediaStore(uri)) throw IOException("無法完成照片存檔")
             return uri
         } catch (error: Exception) {
@@ -82,12 +114,19 @@ class ImageSaver internal constructor(private val storage: ImageStorage) {
     private class AndroidImageStorage(private val context: Context) : ImageStorage {
         private val resolver = context.contentResolver
 
+        private fun mimeFor(name: String): String = when {
+            name.endsWith(".png", ignoreCase = true) -> "image/png"
+            name.endsWith(".webp", ignoreCase = true) -> "image/webp"
+            name.endsWith(".mp4", ignoreCase = true) -> "video/mp4"
+            else -> "image/jpeg"
+        }
+
         override fun createTreeFile(tree: Uri, name: String, folder: String?): Uri? {
             val root = DocumentFile.fromTreeUri(context, tree)?.takeIf { it.canWrite() } ?: return null
             val dir = if (folder == null) root else {
                 root.findFile(folder)?.takeIf { it.isDirectory } ?: root.createDirectory(folder) ?: return null
             }
-            val mime = if (name.endsWith(".png", ignoreCase = true)) "image/png" else "image/jpeg"
+            val mime = mimeFor(name)
             val baseName = name.substringBeforeLast('.', name)
             return dir.createFile(mime, baseName)?.uri
         }
@@ -97,17 +136,34 @@ class ImageSaver internal constructor(private val storage: ImageStorage) {
             output.use { it.write(bytes) }
         }
 
+        override fun writeTreeStream(uri: Uri, input: InputStream) {
+            val output = resolver.openOutputStream(uri) ?: throw IOException("無法開啟自訂資料夾檔案")
+            output.use { input.copyTo(it) }
+        }
+
         override fun deleteTreeFile(uri: Uri): Boolean = DocumentsContract.deleteDocument(resolver, uri)
 
         override fun insertMediaStore(name: String, folder: String?): Uri? {
+            val mime = mimeFor(name)
+            val isVideo = mime.startsWith("video/")
+            val relPath = if (folder == null) "DCIM/LiteCam" else "DCIM/LiteCam/$folder"
             val values = ContentValues().apply {
-                put(MediaStore.Images.Media.DISPLAY_NAME, name)
-                put(MediaStore.Images.Media.MIME_TYPE, if (name.endsWith(".png", ignoreCase = true)) "image/png" else "image/jpeg")
-                put(MediaStore.Images.Media.RELATIVE_PATH, if (folder == null) "DCIM/LiteCam" else "DCIM/LiteCam/$folder")
-                put(MediaStore.Images.Media.DATE_TAKEN, System.currentTimeMillis())
-                put(MediaStore.Images.Media.IS_PENDING, 1)
+                if (isVideo) {
+                    put(MediaStore.Video.Media.DISPLAY_NAME, name)
+                    put(MediaStore.Video.Media.MIME_TYPE, mime)
+                    put(MediaStore.Video.Media.RELATIVE_PATH, relPath)
+                    put(MediaStore.Video.Media.DATE_TAKEN, System.currentTimeMillis())
+                    put(MediaStore.Video.Media.IS_PENDING, 1)
+                } else {
+                    put(MediaStore.Images.Media.DISPLAY_NAME, name)
+                    put(MediaStore.Images.Media.MIME_TYPE, mime)
+                    put(MediaStore.Images.Media.RELATIVE_PATH, relPath)
+                    put(MediaStore.Images.Media.DATE_TAKEN, System.currentTimeMillis())
+                    put(MediaStore.Images.Media.IS_PENDING, 1)
+                }
             }
-            return resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            val table = if (isVideo) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            return resolver.insert(table, values)
         }
 
         override fun writeMediaStore(uri: Uri, bytes: ByteArray) {
@@ -115,9 +171,14 @@ class ImageSaver internal constructor(private val storage: ImageStorage) {
             output.use { it.write(bytes) }
         }
 
+        override fun writeMediaStream(uri: Uri, input: InputStream) {
+            val output = resolver.openOutputStream(uri) ?: throw IOException("無法開啟媒體檔案")
+            output.use { input.copyTo(it) }
+        }
+
         override fun publishMediaStore(uri: Uri): Boolean {
             val values = ContentValues().apply {
-                put(MediaStore.Images.Media.IS_PENDING, 0)
+                put(MediaStore.MediaColumns.IS_PENDING, 0)
             }
             return resolver.update(uri, values, null, null) > 0
         }

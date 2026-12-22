@@ -92,6 +92,27 @@ class ImageSaverTest {
         assertEquals(null, storage.lastMediaFolder)
     }
 
+    @Test
+    fun savesFileViaStreamToTreeAndFallsBackOnError() {
+        val tmp = java.io.File.createTempFile("litecam-stream-", ".mp4").apply {
+            writeBytes(BYTES)
+            deleteOnExit()
+        }
+        val okStorage = FakeImageStorage()
+        val okResult = ImageSaver(okStorage).saveFile(tmp, "video.mp4", TREE_URI.toString(), "20261222-1")
+        assertEquals(TREE_FILE_URI, okResult.uri)
+        assertFalse(okResult.usedFallback)
+        assertEquals(1, okStorage.treeWrites)
+
+        val failStorage = FakeImageStorage().apply { treeWriteFailure = IOException("tree down") }
+        val fallbackResult = ImageSaver(failStorage).saveFile(tmp, "video.mp4", TREE_URI.toString(), null)
+        assertEquals(MEDIA_URI, fallbackResult.uri)
+        assertTrue(fallbackResult.usedFallback)
+        assertEquals(1, failStorage.mediaWrites)
+        assertEquals(1, failStorage.mediaPublishes)
+        tmp.delete()
+    }
+
     private class FakeImageStorage : ImageStorage {
         var treeAvailable = true
         var treeWriteFailure: Exception? = null

@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import com.litecam.app.capture.OutputFormat
 import com.litecam.app.capture.OutputOptions
 import com.litecam.app.capture.SizeReducer
 import com.litecam.app.ui.theme.LiteCamTheme
@@ -46,7 +47,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import android.graphics.BitmapFactory
 
 /**
  * 相簿「分享」→ 隨手拍：把選取的照片依「檔案大小上限／長邊像素」壓小，存到 DCIM/LiteCam/壓縮，
@@ -84,7 +84,8 @@ class ShareCompressActivity : ComponentActivity() {
     private fun Screen(uris: List<Uri>, settingKb: Int, maxEdge: Int) {
         val sizes = listOf(100, 200, 300, 400, 500, 800, 1000, 2000)
         var targetKb by remember { mutableIntStateOf(if (settingKb in sizes) settingKb else 300) }
-        var outputFormat by remember { mutableStateOf("JPEG") }
+        var outputFormat by remember { mutableStateOf(OutputFormat.JPEG) }
+        var stripExif by remember { mutableStateOf(true) }
         var running by remember { mutableStateOf(false) }
         var done by remember { mutableIntStateOf(0) }
         var finished by remember { mutableStateOf(false) }
@@ -103,30 +104,43 @@ class ShareCompressActivity : ComponentActivity() {
             Text("已選 ${uris.size} 張" + if (maxEdge > 0) "・長邊最多 ${maxEdge}px" else "")
 
             if (!running && !finished) {
-                Text("目標檔案大小（容許 +50 KB）", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Row(
-                    Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    sizes.forEach { kb ->
-                        FilterChip(
-                            selected = targetKb == kb, onClick = { targetKb = kb },
-                            label = { Text(if (kb >= 1000) "${kb / 1000} MB" else "$kb KB") },
-                        )
+                if (outputFormat != OutputFormat.PNG) {
+                    Text("目標檔案大小（容許 +50 KB）", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(
+                        Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        sizes.forEach { kb ->
+                            FilterChip(
+                                selected = targetKb == kb, onClick = { targetKb = kb },
+                                label = { Text(if (kb >= 1000) "${kb / 1000} MB" else "$kb KB") },
+                            )
+                        }
                     }
+                } else {
+                    Text("PNG 為無損格式，將依長邊上限縮放並無損儲存", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("JPEG", "PNG").forEach { format ->
-                        FilterChip(selected = outputFormat == format, onClick = { outputFormat = format }, label = { Text(format) })
+                    listOf(
+                        OutputFormat.JPEG to "JPEG",
+                        OutputFormat.WEBP to "WebP",
+                        OutputFormat.PNG to "PNG",
+                    ).forEach { (fmt, label) ->
+                        FilterChip(selected = outputFormat == fmt, onClick = { outputFormat = fmt }, label = { Text(label) })
                     }
                 }
+                FilterChip(
+                    selected = stripExif,
+                    onClick = { stripExif = !stripExif },
+                    label = { Text("移除 EXIF 隱私資訊（GPS／機型）") },
+                )
                 Button(
                     onClick = {
                         running = true
                         lifecycleScope.launch {
                             val acc = mutableListOf<Item>()
                             for (u in uris) {
-                                acc += compressOne(u, targetKb, maxEdge, outputFormat)
+                                acc += compressOne(u, targetKb, maxEdge, outputFormat, stripExif)
                                 done = acc.size
                             }
                             rows = acc
@@ -135,7 +149,12 @@ class ShareCompressActivity : ComponentActivity() {
                         }
                     },
                     modifier = Modifier.fillMaxWidth(),
-                ) { Text("壓縮到約 ${if (targetKb >= 1000) "${targetKb / 1000} MB" else "$targetKb KB"}") }
+                ) {
+                    Text(
+                        if (outputFormat == OutputFormat.PNG) "無損轉存為 PNG"
+                        else "壓縮為 ${if (outputFormat == OutputFormat.WEBP) "WebP" else "JPEG"}（約 ${if (targetKb >= 1000) "${targetKb / 1000} MB" else "$targetKb KB"}）"
+                    )
+                }
             }
 
             if (running) {
@@ -168,7 +187,13 @@ class ShareCompressActivity : ComponentActivity() {
     }
 
     /** 單張：複製到暫存 → 縮圖＋銳化＋壓到上限 → 存檔。一張失敗不影響其他張。 */
-    private suspend fun compressOne(uri: Uri, targetKb: Int, maxEdge: Int, format: String): Item = withContext(Dispatchers.IO) {
+    private suspend fun compressOne(
+        uri: Uri,
+        targetKb: Int,
+        maxEdge: Int,
+        format: OutputFormat,
+        stripExif: Boolean,
+    ): Item = withContext(Dispatchers.IO) {
         val name = displayName(uri)
         val tmp = File(cacheDir, "share_${System.nanoTime()}.tmp")
         try {
@@ -177,27 +202,30 @@ class ShareCompressActivity : ComponentActivity() {
             val before = tmp.length()
             val mime = SizeReducer.readMime(tmp)
                 ?: return@withContext Item(name, before, 0, null, "不是可辨識的圖片")
+            val expectedMime = when (format) {
+                OutputFormat.JPEG -> "image/jpeg"
+                OutputFormat.WEBP -> "image/webp"
+                OutputFormat.PNG -> "image/png"
+            }
             val bytes = container.pipeline.process(
                 tmp,
                 OutputOptions(
-                    targetBytes = targetKb * 1024L,
+                    targetBytes = if (format == OutputFormat.PNG) 0L else targetKb * 1024L,
                     maxLongEdge = maxEdge,
                     sharpen = container.settings.value.sharpenAmount,   // 只有真的縮小時才銳化
-                    forceEncode = mime != "image/jpeg",   // PNG／HEIC 等一律轉成 JPEG
+                    forceEncode = mime != expectedMime,
+                    format = format,
+                    stripExif = stripExif,
                 ),
             )
             val base = name.substringBeforeLast('.', name)
-            val (outputBytes, extension) = if (format == "PNG") {
-                val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                    ?: return@withContext Item(name, before, 0, null, "無法建立 PNG")
-                java.io.ByteArrayOutputStream().use { out ->
-                    bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
-                    bitmap.recycle()
-                    out.toByteArray() to "png"
-                }
-            } else bytes to "jpg"
-            val saved = container.saver.save(outputBytes, "${base}_${targetKb}KB.$extension", container.settings.value.saveTreeUri, "壓縮")
-            Item(name, before, outputBytes.size.toLong(), saved.uri, null)
+            val outName = when (format) {
+                OutputFormat.PNG -> "${base}_compressed.png"
+                OutputFormat.WEBP -> "${base}_${targetKb}KB.webp"
+                OutputFormat.JPEG -> "${base}_${targetKb}KB.jpg"
+            }
+            val saved = container.saver.save(bytes, outName, container.settings.value.saveTreeUri, "壓縮")
+            Item(name, before, bytes.size.toLong(), saved.uri, null)
         } catch (e: Exception) {
             Item(name, 0, 0, null, "失敗：${e.message ?: e.javaClass.simpleName}")
         } finally {
@@ -214,7 +242,8 @@ class ShareCompressActivity : ComponentActivity() {
     private fun share(uris: List<Uri>) {
         val send = if (uris.size == 1) Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris[0])
         else Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
-        send.type = if (uris.any { it.toString().endsWith(".png", ignoreCase = true) }) "*/*" else "image/jpeg"
+        val mimes = uris.mapNotNull { contentResolver.getType(it) }.distinct()
+        send.type = if (mimes.size == 1) mimes[0] else "image/*"
         send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         startActivity(Intent.createChooser(send, "分享壓縮後的照片"))
     }

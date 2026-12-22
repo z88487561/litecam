@@ -69,6 +69,8 @@ import androidx.compose.material.icons.rounded.TimerOff
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -263,15 +265,22 @@ fun CameraScreen(
                 GridOverlay(s.grid, Modifier.fillMaxSize())
                 if (s.levelEnabled) LevelOverlay(level, Modifier.fillMaxSize())
 
-                // 手勢：點擊對焦、雙指縮放
+                // 手勢：點擊對焦、長按鎖定 AE/AF、雙指縮放
                 Box(
                     Modifier.fillMaxSize()
                         .pointerInput(Unit) {
-                            detectTapGestures(onTap = { off ->
-                                showQuick = false
-                                focusPoint = off; focusTick++
-                                vm.focusAt(off.x, off.y)
-                            })
+                            detectTapGestures(
+                                onTap = { off ->
+                                    showQuick = false
+                                    focusPoint = off; focusTick++
+                                    vm.focusAt(off.x, off.y)
+                                },
+                                onLongPress = { off ->
+                                    showQuick = false
+                                    focusPoint = off; focusTick++
+                                    vm.lockAeAfAt(off.x, off.y)
+                                },
+                            )
                         }
                         .pointerInput(Unit) {
                             detectTransformGestures { _, _, zoom, _ -> if (zoom != 1f) vm.zoomBy(zoom) }
@@ -291,6 +300,7 @@ fun CameraScreen(
                     if (s.alsoSaveOriginal) append("原圖+")
                     append(if (s.targetSizeKb > 0) "~${s.targetSizeKb}KB" else "不限大小")
                     if (s.maxLongEdge > 0) append("・${s.maxLongEdge}px")
+                    if (s.photoFormat != com.litecam.app.settings.PhotoFormat.JPEG) append("・${s.photoFormat.label}")
                     if (ui.pendingSaves > 0) append("・處理中 ${ui.pendingSaves}")
                 }
                 Column(
@@ -299,6 +309,14 @@ fun CameraScreen(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     InfoChip(sizeLabel)
+                    if (ui.aeAfLocked) {
+                        Text(
+                            "AE/AF 已鎖定 ✕", color = OnAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                            modifier = Modifier.clip(RoundedCornerShape(50)).background(Accent)
+                                .clickable { vm.unlockAeAf() }
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                        )
+                    }
                     if (s.groupFolders && ui.mode == CameraMode.PHOTO) {
                         val label = group.folder.ifEmpty { "今日第 1 組" }
                         InfoChip("$label・${group.shots} 張")
@@ -332,23 +350,28 @@ fun CameraScreen(
 
         // ---------- 錄影時間 ----------
         if (ui.videoRecording) {
-            var seconds by remember { mutableStateOf(0L) }
-            LaunchedEffect(Unit) {
-                val start = android.os.SystemClock.elapsedRealtime()
+            var elapsedMs by remember { mutableStateOf(0L) }
+            LaunchedEffect(ui.videoPaused) {
+                if (ui.videoPaused) return@LaunchedEffect
+                var last = android.os.SystemClock.elapsedRealtime()
                 while (true) {
-                    seconds = (android.os.SystemClock.elapsedRealtime() - start) / 1000
                     delay(250)
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    elapsedMs += now - last
+                    last = now
                 }
             }
+            val seconds = elapsedMs / 1000
             val h = seconds / 3600
             val mmss = "%02d:%02d".format(seconds / 60 % 60, seconds % 60)
             Text(
-                "● " + if (h > 0) "$h:$mmss" else mmss,
+                (if (ui.videoPaused) "⏸ " else "● ") + (if (h > 0) "$h:$mmss" else mmss),
                 color = Color.White, fontSize = 16.sp,
                 modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding()
                     .then(if (isLandscape) Modifier.navigationBarsPadding().padding(end = LandscapePanelWidth) else Modifier)
                     .padding(top = 62.dp)
-                    .clip(RoundedCornerShape(50)).background(Color(0xCCD32F2F))
+                    .clip(RoundedCornerShape(50))
+                    .background(if (ui.videoPaused) Color(0xCC616161) else Color(0xCCD32F2F))
                     .padding(horizontal = 14.dp, vertical = 6.dp),
             )
         }
@@ -508,7 +531,16 @@ fun CameraScreen(
                         if (s.groupFolders && ui.mode == CameraMode.PHOTO) {
                             NextGroupButton(group.shots) { vm.nextGroup() }
                         }
-                        CircleIconButton(Icons.Rounded.Cameraswitch, "切換鏡頭", size = 48.dp) { vm.toggleCamera() }
+                        if (ui.videoRecording) {
+                            CircleIconButton(
+                                if (ui.videoPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                                if (ui.videoPaused) "繼續錄影" else "暫停錄影",
+                                size = 48.dp,
+                                active = ui.videoPaused,
+                            ) { vm.toggleVideoPause() }
+                        } else {
+                            CircleIconButton(Icons.Rounded.Cameraswitch, "切換鏡頭", size = 48.dp) { vm.toggleCamera() }
+                        }
                     }
                 }
             }
