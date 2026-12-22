@@ -217,6 +217,7 @@ fun CameraScreen(
 
         LaunchedEffect(fullRatio) { vm.setFullAspectRatio(fullRatio) }
 
+        val videoMode = ui.mode == CameraMode.VIDEO
         // 比例改變只裁切預覽與成品，不重新綁定相機。
         // 「同時保留原圖」「畫質優先」只在相機模式有作用：進出相機模式時要重新綁定相機套用（只在這兩項有開時才會觸發）
         val photoExtras = ui.mode == CameraMode.PHOTO && (s.alsoSaveOriginal || s.qualityFirst)
@@ -226,7 +227,6 @@ fun CameraScreen(
             s.videoFps, videoMode, s.videoAspect, useLutKey, ui.rebindTick
         ) { vm.bind(activity, previewView, fullRatio) }
 
-        val videoMode = ui.mode == CameraMode.VIDEO
         val aspect = if (videoMode) s.videoAspect else s.aspect
         val full = aspect == AspectMode.FULL
 
