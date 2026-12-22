@@ -94,5 +94,7 @@ data class CameraSettings(
     val watermarkTemplate: WatermarkTemplate = WatermarkTemplate.NONE,
     // 錄影：比例沿用拍照 aspect；以下為碼率／解析度檔位與常用長邊設定。
     val videoSizePreset: VideoSizePreset = VideoSizePreset.MEDIUM,
-    val videoMaxLongEdge: Int = 1080,
+    val videoMaxLongEdge: Int = 1080,   // 720 / 1080 / 2160 (4K)
+    val videoFps: Int = 30,
+    val videoAspect: AspectMode = AspectMode.R16_9,
 )

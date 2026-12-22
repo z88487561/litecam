@@ -194,12 +194,17 @@ fun SettingsScreen(vm: CameraViewModel, onBack: () -> Unit) {
                 WatermarkPreview(s)
 
                 Header("影片")
-                ChoiceRow("檔案大小", s.videoSizePreset, VideoSizePreset.values().map { it to it.label }) { v ->
+                ChoiceRow("碼率（檔案大小）", s.videoSizePreset, VideoSizePreset.values().map { it to it.label }) { v ->
                     vm.update { it.copy(videoSizePreset = v) }
                 }
-                ChoiceRow("長邊像素", s.videoMaxLongEdge,
-                    listOf(720 to "720", 1080 to "1080", 1440 to "1440", 2160 to "2160", 0 to "原生")
+                val cam by vm.camInfo.collectAsStateWithLifecycle()
+                ChoiceRow("解析度", s.videoMaxLongEdge,
+                    listOf(720 to "720p", 1080 to "1080p", 2160 to "4K")
+                        .filter { cam.videoHeights.isEmpty() || it.first in cam.videoHeights }
                 ) { v -> vm.update { it.copy(videoMaxLongEdge = v) } }
+                ChoiceRow("幀率", s.videoFps,
+                    if (cam.has60Fps) listOf(30 to "30 fps", 60 to "60 fps") else listOf(30 to "30 fps")
+                ) { v -> vm.update { it.copy(videoFps = v) } }
 
                 Header("進階")
                 var showDiag by remember { mutableStateOf(false) }

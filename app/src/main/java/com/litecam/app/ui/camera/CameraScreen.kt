@@ -222,10 +222,13 @@ fun CameraScreen(
         val photoExtras = ui.mode == CameraMode.PHOTO && (s.alsoSaveOriginal || s.qualityFirst)
         LaunchedEffect(
             s.useFrontCamera, s.maxLongEdge, s.alsoSaveOriginal, s.qualityFirst, s.videoSizePreset,
-            s.videoMaxLongEdge, photoExtras, previewView, useLutKey, ui.rebindTick
+            s.videoMaxLongEdge, photoExtras, previewView,
+            s.videoFps, videoMode, s.videoAspect, useLutKey, ui.rebindTick
         ) { vm.bind(activity, previewView, fullRatio) }
 
-        val full = s.aspect == AspectMode.FULL
+        val videoMode = ui.mode == CameraMode.VIDEO
+        val aspect = if (videoMode) s.videoAspect else s.aspect
+        val full = aspect == AspectMode.FULL
 
         // ---------- 預覽 ----------
         // 橫式：右側保留控制欄寬度，預覽以「高度」為準置中，避免撐出螢幕
@@ -234,9 +237,9 @@ fun CameraScreen(
         } else Modifier.fillMaxSize()
         val previewModifier = if (full) Modifier.fillMaxSize()
         else if (isLandscape) {
-            Modifier.aspectRatio(s.aspect.den.toFloat() / s.aspect.num, matchHeightConstraintsFirst = true)
+            Modifier.aspectRatio(aspect.den.toFloat() / aspect.num, matchHeightConstraintsFirst = true)
         } else {
-            val widthToHeight = s.aspect.num.toFloat() / s.aspect.den
+            val widthToHeight = aspect.num.toFloat() / aspect.den
             Modifier.statusBarsPadding().padding(top = 56.dp, start = 8.dp, end = 8.dp).fillMaxWidth()
                 .aspectRatio(widthToHeight)
         }
@@ -335,7 +338,7 @@ fun CameraScreen(
                 .padding(top = 60.dp, start = 12.dp, end = 12.dp),
         ) {
             QuickPanel(
-                s = s,
+                s = if (videoMode) s.copy(aspect = s.videoAspect) else s,
                 hasFlash = info.hasFlash && !s.useFrontCamera,
                 photoMode = ui.mode == CameraMode.PHOTO,
                 vm = vm,

@@ -13,7 +13,11 @@ import android.util.Size
 import android.view.OrientationEventListener
 import android.hardware.display.DisplayManager
 import android.view.Display
+import android.util.Range
 import android.view.Surface
+import androidx.camera.core.AspectRatio
+import androidx.camera.core.DynamicRange
+import androidx.camera.video.FallbackStrategy
 import androidx.camera.camera2.interop.Camera2CameraControl
 import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.camera2.interop.Camera2Interop
@@ -149,7 +153,8 @@ class CameraXController(
         highQualityEdge: Boolean,
     ): UseCases {
         // 相機固定以 4:3 綁定；預覽容器和輸出照片各自裁切比例，避免切比例時重啟串流。
-        val ratioStrategy = AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
+        val ratioStrategy = if (config.videoMode && config.video16x9) AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY
+        else AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
 
         val captureSelector = ResolutionSelector.Builder()
             .setAspectRatioStrategy(ratioStrategy)
@@ -192,18 +197,25 @@ class CameraXController(
             )
         }
         val capture = captureBuilder.build()
-        val quality = when {
-            config.videoMaxLongEdge > 0 && config.videoMaxLongEdge <= 720 -> Quality.SD
-            config.videoMaxLongEdge > 0 && config.videoMaxLongEdge <= 1080 -> Quality.FHD
-            config.videoMaxLongEdge > 0 && config.videoMaxLongEdge <= 2160 -> Quality.UHD
-            config.videoSizePreset == com.litecam.app.settings.VideoSizePreset.SMALL -> Quality.SD
-            config.videoSizePreset == com.litecam.app.settings.VideoSizePreset.MEDIUM -> Quality.FHD
-            else -> Quality.HIGHEST
+        val quality = when (config.videoMaxLongEdge) {
+            720 -> Quality.HD
+            2160 -> Quality.UHD
+            else -> Quality.FHD
         }
+        // 碼率（Mbps，30fps）決定檔案大小；60fps 乘 1.5
+        val mbps = when (config.videoMaxLongEdge) {
+            720 -> intArrayOf(4, 7, 10)
+            2160 -> intArrayOf(25, 40, 55)
+            else -> intArrayOf(8, 14, 20)
+        }[config.videoSizePreset.ordinal]
         val recorder = Recorder.Builder()
-            .setQualitySelector(QualitySelector.from(quality))
+            .setQualitySelector(QualitySelector.from(quality, FallbackStrategy.lowerQualityOrHigherThan(quality)))
+            .setAspectRatio(if (config.video16x9) AspectRatio.RATIO_16_9 else AspectRatio.RATIO_4_3)
+            .setTargetVideoEncodingBitRate(mbps * 1_000_000 * (if (config.videoFps == 60) 3 else 2) / 2)
             .build()
-        val video = VideoCapture.withOutput(recorder)
+        val video = VideoCapture.Builder(recorder)
+            .setTargetFrameRate(Range(config.videoFps, config.videoFps))
+            .build()
 
         // ViewPort 固定 4:3（依畫面方向），不讀 previewView 寬高：
         // 旋轉後重新綁定時 View 可能還沒排版（寬高為 0），會被裁成 1:1。
@@ -211,7 +223,12 @@ class CameraXController(
             ?: app.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)?.rotation
             ?: Surface.ROTATION_0
         val sideways = rotation == Surface.ROTATION_90 || rotation == Surface.ROTATION_270
-        val viewPort = ViewPort.Builder(if (sideways) Rational(4, 3) else Rational(3, 4), rotation)
+        val viewPort = ViewPort.Builder(run {
+            val wide = config.videoMode && config.video16x9
+            val long = if (wide) 16 else 4
+            val short = if (wide) 9 else 3
+            if (sideways) Rational(long, short) else Rational(short, long)
+        }, rotation)
             .setScaleType(ViewPort.FILL_CENTER)
             .build()
 
@@ -219,8 +236,9 @@ class CameraXController(
             .setViewPort(viewPort)
             .addUseCase(preview)
             .addUseCase(capture)
-            .addUseCase(video)
             .apply {
+                // 只在影片模式綁定錄影，避免高解析度／60fps 影響拍照模式
+                if (config.videoMode) addUseCase(video)
                 if (config.useLutEffect) liveEffects.createEffect()?.let { addEffect(it) }
             }
             .build()
@@ -239,10 +257,16 @@ class CameraXController(
         clearZoomObserver()
         boundOwner?.lifecycle?.removeObserver(orientationLifecycleObserver)
         p.unbindAll()
-        val cam = p.bindToLifecycle(owner, selector, uc.group)
+        val cam = try {
+            p.bindToLifecycle(owner, selector, uc.group)
+        } catch (e: Exception) {
+            if (!config.videoMode || config.videoFps == 30) throw e
+            // 這顆鏡頭的組合不支援 60fps：退回 30fps
+            return bind(owner, previewView, config.copy(videoFps = 30))
+        }
         camera = cam
         imageCapture = uc.capture
-        videoCapture = uc.video
+        videoCapture = if (config.videoMode) uc.video else null
         boundOwner = owner
         owner.lifecycle.addObserver(orientationLifecycleObserver)
         if (owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) orientationListener.enable()
@@ -257,6 +281,10 @@ class CameraXController(
                 evMax = if (ev.isExposureCompensationSupported) ev.exposureCompensationRange.upper else 0,
                 evStep = ev.exposureCompensationStep.toFloat(),
                 hasFlash = cam.cameraInfo.hasFlashUnit(),
+                videoHeights = Recorder.getVideoCapabilities(cam.cameraInfo)
+                    .getSupportedQualities(DynamicRange.SDR)
+                    .mapNotNull { q -> when (q) { Quality.HD -> 720; Quality.FHD -> 1080; Quality.UHD -> 2160; else -> null } },
+                has60Fps = cam.cameraInfo.supportedFrameRateRanges.any { r -> r.upper >= 60 },
             )
         }
 

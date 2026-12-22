@@ -244,6 +244,9 @@ class CameraViewModel(private val app: App) : ViewModel() {
                     qualityFirst = s.qualityFirst,
                     videoSizePreset = s.videoSizePreset,
                     videoMaxLongEdge = s.videoMaxLongEdge,
+                    videoFps = s.videoFps,
+                    videoMode = _ui.value.mode == CameraMode.VIDEO,
+                    video16x9 = s.videoAspect == AspectMode.R16_9,
                 )
             )
             // 縮時／長曝光進行中若相機被重新綁定（例如自救），重新套用鎖定
@@ -289,7 +292,10 @@ class CameraViewModel(private val app: App) : ViewModel() {
     fun zoomBy(f: Float) = camera.zoomBy(f)
     fun setZoom(r: Float) = camera.setZoomRatio(r)
 
-    fun toggleCamera() = update { it.copy(useFrontCamera = !it.useFrontCamera) }
+    fun toggleCamera() {
+        if (_ui.value.videoRecording) return   // 重新綁定會中斷錄影
+        update { it.copy(useFrontCamera = !it.useFrontCamera) }
+    }
 
     fun cycleFlash() {
         if (_ui.value.mode != CameraMode.PHOTO) { postMessage("閃光燈只在相機模式使用"); return }
@@ -316,6 +322,11 @@ class CameraViewModel(private val app: App) : ViewModel() {
     }
 
     fun cycleAspect() {
+        if (_ui.value.videoRecording) return
+        if (_ui.value.mode == CameraMode.VIDEO) {
+            update { it.copy(videoAspect = if (it.videoAspect == AspectMode.R16_9) AspectMode.R4_3 else AspectMode.R16_9) }
+            return
+        }
         val order = AspectMode.values()
         update { it.copy(aspect = order[(it.aspect.ordinal + 1) % order.size]) }
     }

@@ -98,7 +98,12 @@ class SettingsRepository(context: Context) {
             watermarkPos = enumOf("wmPos", d.watermarkPos),
             watermarkTemplate = enumOf("wmTemplate", d.watermarkTemplate),
             videoSizePreset = enumOf("videoSize", d.videoSizePreset),
-            videoMaxLongEdge = sp.getInt("videoMaxLongEdge", d.videoMaxLongEdge),
+            videoMaxLongEdge = sp.getInt("videoMaxLongEdge", d.videoMaxLongEdge).let {
+                // 舊版的 1440／原生(0) 一律視為 4K
+                if (it in 1..720) 720 else if (it in 721..1080) 1080 else 2160
+            },
+            videoFps = sp.getInt("videoFps", d.videoFps),
+            videoAspect = enumOf("videoAspect", d.videoAspect),
         )
     }
 
@@ -168,5 +173,7 @@ class SettingsRepository(context: Context) {
         "wmTemplate" to s.watermarkTemplate.name,
         "videoSize" to s.videoSizePreset.name,
         "videoMaxLongEdge" to s.videoMaxLongEdge,
+        "videoFps" to s.videoFps,
+        "videoAspect" to s.videoAspect.name,
     )
 }

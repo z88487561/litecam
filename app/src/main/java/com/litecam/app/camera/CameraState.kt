@@ -22,6 +22,9 @@ data class CameraInfoState(
     val hasFlash: Boolean = false,
     /** 後置實體鏡頭（裝置有開放時）。少於 2 顆時，「自動切換鏡頭」開關不顯示。 */
     val lenses: List<LensOption> = emptyList(),
+    /** 目前鏡頭支援的錄影高度與是否有 60fps；空清單 = 還不知道。 */
+    val videoHeights: List<Int> = emptyList(),
+    val has60Fps: Boolean = false,
 )
 
 data class CameraConfig(
@@ -38,4 +41,7 @@ data class CameraConfig(
     val videoSizePreset: com.litecam.app.settings.VideoSizePreset =
         com.litecam.app.settings.VideoSizePreset.MEDIUM,
     val videoMaxLongEdge: Int = 1080,
+    val videoFps: Int = 30,
+    val videoMode: Boolean = false,
+    val video16x9: Boolean = true,
 )
