@@ -1,3 +1,5 @@
+@file:Suppress("OPT_IN_USAGE")
+
 package com.litecam.app.camera
 
 import android.Manifest
@@ -6,6 +8,7 @@ import android.content.pm.PackageManager
 import android.annotation.SuppressLint
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CaptureRequest
+import android.media.MediaFormat
 import android.os.SystemClock
 import android.util.Log
 import android.util.Rational
@@ -209,10 +212,15 @@ class CameraXController(
             2160 -> intArrayOf(25, 40, 55)
             else -> intArrayOf(8, 14, 20)
         }[config.videoSizePreset.ordinal]
+        val useHevc = config.videoHevc &&
+            runCatching { Recorder.getSupportedVideoMimeTypes().contains(MediaFormat.MIMETYPE_VIDEO_HEVC) }.getOrDefault(false)
+        val baseBitRate = mbps * 1_000_000 * (if (config.videoFps == 60) 3 else 2) / 2
+        val targetBitRate = if (useHevc) baseBitRate / 2 else baseBitRate
         val recorder = Recorder.Builder()
             .setQualitySelector(QualitySelector.from(quality, FallbackStrategy.lowerQualityOrHigherThan(quality)))
             .setAspectRatio(if (config.video16x9) AspectRatio.RATIO_16_9 else AspectRatio.RATIO_4_3)
-            .setTargetVideoEncodingBitRate(mbps * 1_000_000 * (if (config.videoFps == 60) 3 else 2) / 2)
+            .setTargetVideoEncodingBitRate(targetBitRate)
+            .apply { if (useHevc) setVideoMimeType(MediaFormat.MIMETYPE_VIDEO_HEVC) }
             .build()
         val video = VideoCapture.Builder(recorder)
             .setTargetFrameRate(Range(config.videoFps, config.videoFps))
@@ -261,6 +269,10 @@ class CameraXController(
         val cam = try {
             p.bindToLifecycle(owner, selector, uc.group)
         } catch (e: Exception) {
+            if (config.videoMode && config.videoHevc) {
+                // 此鏡頭／組合不支援硬體 HEVC：自動退回 H.264（並恢復完整碼率）
+                return bind(owner, previewView, config.copy(videoHevc = false))
+            }
             if (!config.videoMode || config.videoFps == 30) throw e
             // 這顆鏡頭的組合不支援 60fps：退回 30fps
             return bind(owner, previewView, config.copy(videoFps = 30))

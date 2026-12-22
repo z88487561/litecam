@@ -212,6 +212,11 @@ fun SettingsScreen(vm: CameraViewModel, onBack: () -> Unit) {
                 ChoiceRow("幀率", s.videoFps,
                     if (cam.has60Fps) listOf(30 to "30 fps", 60 to "60 fps") else listOf(30 to "30 fps")
                 ) { v -> vm.update { it.copy(videoFps = v) } }
+                SwitchRow(
+                    "H.265 (HEVC) 高效率錄影",
+                    "直接以硬體 H.265 編碼錄製並自動將目標碼率折半，在維持畫質下大幅縮小檔案（不支援的裝置會自動退回 H.264）",
+                    s.videoHevc
+                ) { v -> vm.update { it.copy(videoHevc = v) } }
 
                 Header("進階")
                 var showDiag by remember { mutableStateOf(false) }

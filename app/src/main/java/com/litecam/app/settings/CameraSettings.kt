@@ -104,4 +104,6 @@ data class CameraSettings(
     val videoMaxLongEdge: Int = 1080,   // 720 / 1080 / 2160 (4K)
     val videoFps: Int = 30,
     val videoAspect: AspectMode = AspectMode.R16_9,
+    /** H.265 (HEVC) 高效率錄影：直接走硬體 HEVC 編碼並將目標碼率折半，縮小檔案。 */
+    val videoHevc: Boolean = false,
 )

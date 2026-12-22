@@ -58,7 +58,7 @@ android.applicationVariants.all {
     }
 }
 
-val cameraxVersion = "1.4.1"
+val cameraxVersion = "1.7.0"
 
 dependencies {
     implementation("androidx.core:core-ktx:1.15.0")

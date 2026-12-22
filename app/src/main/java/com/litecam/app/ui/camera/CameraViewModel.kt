@@ -252,6 +252,7 @@ class CameraViewModel(private val app: App) : ViewModel() {
                     videoFps = s.videoFps,
                     videoMode = _ui.value.mode == CameraMode.VIDEO,
                     video16x9 = s.videoAspect == AspectMode.R16_9,
+                    videoHevc = s.videoHevc,
                 )
             )
             // 縮時／長曝光進行中若相機被重新綁定（例如自救），重新套用鎖定

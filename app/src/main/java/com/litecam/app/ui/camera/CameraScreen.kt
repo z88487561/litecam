@@ -226,7 +226,7 @@ fun CameraScreen(
         LaunchedEffect(
             s.useFrontCamera, s.maxLongEdge, s.alsoSaveOriginal, s.qualityFirst, s.videoSizePreset,
             s.videoMaxLongEdge, photoExtras, previewView,
-            s.videoFps, videoMode, s.videoAspect, useLutKey, ui.rebindTick
+            s.videoFps, videoMode, s.videoAspect, s.videoHevc, useLutKey, ui.rebindTick
         ) { vm.bind(activity, previewView, fullRatio) }
 
         val aspect = if (videoMode) s.videoAspect else s.aspect

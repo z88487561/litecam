@@ -44,4 +44,5 @@ data class CameraConfig(
     val videoFps: Int = 30,
     val videoMode: Boolean = false,
     val video16x9: Boolean = true,
+    val videoHevc: Boolean = false,
 )

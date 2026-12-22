@@ -106,6 +106,7 @@ class SettingsRepository(context: Context) {
             },
             videoFps = sp.getInt("videoFps", d.videoFps),
             videoAspect = enumOf("videoAspect", d.videoAspect),
+            videoHevc = sp.getBoolean("videoHevc", d.videoHevc),
         )
     }
 
@@ -179,5 +180,6 @@ class SettingsRepository(context: Context) {
         "videoMaxLongEdge" to s.videoMaxLongEdge,
         "videoFps" to s.videoFps,
         "videoAspect" to s.videoAspect.name,
+        "videoHevc" to s.videoHevc,
     )
 }
