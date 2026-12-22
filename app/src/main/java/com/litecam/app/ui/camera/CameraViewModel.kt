@@ -432,7 +432,7 @@ class CameraViewModel(private val app: App) : ViewModel() {
         val mode = state.mode
         if (mode == CameraMode.VIDEO) {
             if (state.videoRecording) stopVideo()
-            else startVideo(false)
+            else startVideo(true)   // 沒有麥克風權限時，相機端會自動改錄無聲
             return
         }
         // 進行中的縮時／長曝光：快門鍵 = 停止／完成並合成
@@ -494,6 +494,9 @@ class CameraViewModel(private val app: App) : ViewModel() {
                     app.contentResolver.update(uri, ContentValues().apply {
                         put(MediaStore.Video.Media.IS_PENDING, 0)
                     }, null, null)
+                    settingsRepo.lastPhotoUri = uri.toString()
+                    loadThumb(uri)
+                    invalidateGalleryCache()
                     postMessage("影片已儲存")
                 } catch (e: Exception) {
                     Log.e(TAG, "video save failed", e)
@@ -879,6 +882,10 @@ class CameraViewModel(private val app: App) : ViewModel() {
     fun stopLongExposure() { leJob?.cancel() }
 
     /** App 離開前景（相機會被系統停掉）：停止縮時與長曝光（已拍到的長曝光畫面仍會合成存檔）。 */
+    fun stopVideoIfRecording() {
+        if (_ui.value.videoRecording) stopVideo()
+    }
+
     fun onAppStopped() {
         // 倒數與連拍：相機即將被系統停掉，倒數結束後拍照只會失敗
         countdownJob?.cancel()
@@ -903,6 +910,10 @@ class CameraViewModel(private val app: App) : ViewModel() {
     /** 回傳 true 表示已處理（Activity 要吃掉按鍵，避免系統音量條跳出）。 */
     fun onVolumeKeyDown(up: Boolean, repeat: Int): Boolean {
         if (inSettings) return false
+        if (_ui.value.videoRecording && settingsRepo.value.volumeKey == VolumeKeyAction.SHUTTER) {
+            if (repeat == 0) stopVideo()
+            return true
+        }
         if (_ui.value.busyRecording) return true     // 縮時／長曝光中吃掉音量鍵，避免誤觸
         val s = settingsRepo.value
         return when (s.volumeKey) {
@@ -1022,8 +1033,10 @@ class CameraViewModel(private val app: App) : ViewModel() {
 
     private suspend fun loadThumb(uri: Uri) = withContext(Dispatchers.IO) {
         // 依 EXIF 轉正：未經處理的原檔（沒濾鏡／LUT／鏡像）靠 EXIF 記錄方向，直接解碼會轉 90 度或左右相反
-        val loaded = ImageLoader.loadOriented(app, uri, 256)
-        if (loaded != null) _ui.update { it.copy(thumb = loaded.bitmap) }
+        val bitmap = if (app.contentResolver.getType(uri)?.startsWith("video/") == true) {
+            runCatching { app.contentResolver.loadThumbnail(uri, android.util.Size(256, 256), null) }.getOrNull()
+        } else ImageLoader.loadOriented(app, uri, 256)?.bitmap
+        if (bitmap != null) _ui.update { it.copy(thumb = bitmap) }
     }
 
     // ---------- 相簿 ----------

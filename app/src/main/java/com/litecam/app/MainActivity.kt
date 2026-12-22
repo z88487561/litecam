@@ -166,6 +166,11 @@ class MainActivity : ComponentActivity() {
         vm.refreshGroup()
     }
 
+    override fun onPause() {
+        vm.stopVideoIfRecording()   // 要在相機被系統停掉之前收尾，影片才存得下來
+        super.onPause()
+    }
+
     override fun onStop() {
         super.onStop()
         vm.onAppStopped()

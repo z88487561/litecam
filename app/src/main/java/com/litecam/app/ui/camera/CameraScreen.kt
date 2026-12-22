@@ -12,6 +12,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -118,6 +121,8 @@ import kotlin.math.roundToInt
 
 private val RecordRed = Color(0xFFEA4335)
 
+private val LandscapePanelWidth = 300.dp
+
 @Composable
 fun CameraScreen(
     vm: CameraViewModel,
@@ -168,9 +173,10 @@ fun CameraScreen(
 
     // 縮時／長曝光進行中：保持螢幕開啟
     val keepAwake = ui.tl.running || ui.le.running
+    val screenOn = keepAwake || ui.videoRecording
     val hostView = LocalView.current
-    DisposableEffect(keepAwake) {
-        hostView.keepScreenOn = keepAwake
+    DisposableEffect(screenOn) {
+        hostView.keepScreenOn = screenOn
         onDispose { hostView.keepScreenOn = false }
     }
     LaunchedEffect(keepAwake) { if (!keepAwake) blackout = false }
@@ -224,7 +230,7 @@ fun CameraScreen(
         // ---------- 預覽 ----------
         // 橫式：右側保留控制欄寬度，預覽以「高度」為準置中，避免撐出螢幕
         val previewArea = if (isLandscape && !full) {
-            Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(end = 220.dp)
+            Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(end = LandscapePanelWidth)
         } else Modifier.fillMaxSize()
         val previewModifier = if (full) Modifier.fillMaxSize()
         else if (isLandscape) {
@@ -304,7 +310,7 @@ fun CameraScreen(
         // ---------- 頂部列：閃光燈｜快速設定｜設定 ----------
         Row(
             Modifier.align(Alignment.TopCenter).statusBarsPadding()
-                .then(if (isLandscape) Modifier.navigationBarsPadding().padding(end = 220.dp) else Modifier)
+                .then(if (isLandscape) Modifier.navigationBarsPadding().padding(end = LandscapePanelWidth) else Modifier)
                 .fillMaxWidth().height(56.dp).padding(horizontal = 12.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
@@ -325,7 +331,7 @@ fun CameraScreen(
         AnimatedVisibility(
             visible = showQuick,
             modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding()
-                .then(if (isLandscape) Modifier.navigationBarsPadding().padding(end = 220.dp) else Modifier)
+                .then(if (isLandscape) Modifier.navigationBarsPadding().padding(end = LandscapePanelWidth) else Modifier)
                 .padding(top = 60.dp, start = 12.dp, end = 12.dp),
         ) {
             QuickPanel(
@@ -362,7 +368,7 @@ fun CameraScreen(
         val gradient = Modifier.background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xAA000000))))
         val controlsModifier = if (isLandscape) {
             Modifier.align(Alignment.CenterEnd).fillMaxHeight()
-                .background(Color(0xAA000000)).navigationBarsPadding().width(220.dp)
+                .background(Color(0xAA000000)).navigationBarsPadding().width(LandscapePanelWidth)
                 .verticalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 8.dp)
         } else {
             Modifier.align(Alignment.BottomCenter).fillMaxWidth().then(gradient)
@@ -470,7 +476,7 @@ fun CameraScreen(
                     )
                     Row(
                         Modifier.weight(1f),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                        horizontalArrangement = Arrangement.spacedBy(if (isLandscape) 4.dp else 8.dp, Alignment.End),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         if (s.groupFolders && ui.mode == CameraMode.PHOTO) {
@@ -640,21 +646,26 @@ private fun ZoomPill(vm: CameraViewModel, modifier: Modifier) {
 }
 
 /** 模式列：目前的模式以淡藍色膠囊標示（之後可加入人像、文件、證件照…）。 */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ModeCarousel(mode: CameraMode, enabled: Boolean, onSelect: (CameraMode) -> Unit) {
     Row(
-        Modifier.fillMaxWidth(),
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         CameraMode.values().forEach { m ->
             val sel = m == mode
+            val intoView = remember { BringIntoViewRequester() }
+            LaunchedEffect(sel) { if (sel) intoView.bringIntoView() }
             Text(
                 m.label,
+                maxLines = 1,
+                softWrap = false,
                 color = if (sel) OnAccent else Color(0xCCFFFFFF),
                 fontSize = 14.sp,
                 fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
-                modifier = Modifier.padding(horizontal = 4.dp)
+                modifier = Modifier.bringIntoViewRequester(intoView).padding(horizontal = 4.dp)
                     .clip(RoundedCornerShape(50))
                     .background(if (sel) Accent else Color.Transparent)
                     .clickable(enabled = enabled) { onSelect(m) }
