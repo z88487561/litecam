@@ -136,7 +136,7 @@ class CameraXController(
     private suspend fun provider(): ProcessCameraProvider =
         provider ?: ProcessCameraProvider.getInstance(app).awaitOn(app).also { provider = it }
 
-    private class UseCases(val preview: Preview, val capture: ImageCapture, val video: VideoCapture<Recorder>, val group: UseCaseGroup)
+    private class UseCases(val preview: Preview, val capture: ImageCapture, val video: VideoCapture<Recorder>, val group: UseCaseGroup, val hevc: Boolean)
 
     /** 這顆相機有沒有「高品質」降噪／邊緣強化模式（沒有就不要設，避免拍照請求被拒絕）。 */
     private fun supportsHighQualityProcessing(p: ProcessCameraProvider, selector: CameraSelector): Pair<Boolean, Boolean> {
@@ -212,13 +212,17 @@ class CameraXController(
             2160 -> intArrayOf(25, 40, 55)
             else -> intArrayOf(8, 14, 20)
         }[config.videoSizePreset.ordinal]
+        // 4K 沒有原生 4:3 錄影尺寸（要求 4:3 會被退回較低畫質）：
+        // 改錄 16:9（3840x2160），再由 ViewPort 裁成 2880x2160。
+        val crop4k = config.videoMaxLongEdge == 2160 && !config.video16x9
         val useHevc = config.videoHevc &&
             runCatching { Recorder.getSupportedVideoMimeTypes().contains(MediaFormat.MIMETYPE_VIDEO_HEVC) }.getOrDefault(false)
-        val baseBitRate = mbps * 1_000_000 * (if (config.videoFps == 60) 3 else 2) / 2
+        // 裁切後畫素只剩 3/4，碼率等比例降低
+        val baseBitRate = mbps * (if (crop4k) 750_000 else 1_000_000) * (if (config.videoFps == 60) 3 else 2) / 2
         val targetBitRate = if (useHevc) baseBitRate / 2 else baseBitRate
         val recorder = Recorder.Builder()
             .setQualitySelector(QualitySelector.from(quality, FallbackStrategy.lowerQualityOrHigherThan(quality)))
-            .setAspectRatio(if (config.video16x9) AspectRatio.RATIO_16_9 else AspectRatio.RATIO_4_3)
+            .setAspectRatio(if (config.video16x9 || crop4k) AspectRatio.RATIO_16_9 else AspectRatio.RATIO_4_3)
             .setTargetVideoEncodingBitRate(targetBitRate)
             .apply { if (useHevc) setVideoMimeType(MediaFormat.MIMETYPE_VIDEO_HEVC) }
             .build()
@@ -251,7 +255,7 @@ class CameraXController(
                 if (config.useLutEffect) liveEffects.createEffect()?.let { addEffect(it) }
             }
             .build()
-        return UseCases(preview, capture, video, group)
+        return UseCases(preview, capture, video, group, useHevc)
     }
 
     override suspend fun bind(owner: LifecycleOwner, previewView: PreviewView, config: CameraConfig) {
@@ -281,6 +285,8 @@ class CameraXController(
         imageCapture = uc.capture
         videoCapture = if (config.videoMode) uc.video else null
         boundOwner = owner
+        // config 是退回後實際成功的組合
+        _info.update { it.copy(videoFpsActive = config.videoFps, videoHevcActive = uc.hevc) }
         owner.lifecycle.addObserver(orientationLifecycleObserver)
         if (owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) orientationListener.enable()
 

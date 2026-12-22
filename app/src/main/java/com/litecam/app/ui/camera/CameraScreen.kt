@@ -295,8 +295,20 @@ fun CameraScreen(
                         modifier = Modifier.align(Alignment.Center)
                     )
                 }
-                // 輸出設定（左上角小標籤）
-                val sizeLabel = buildString {
+                // 輸出設定（左上角小標籤）：影片模式顯示錄影設定
+                val sizeLabel = if (videoMode) buildString {
+                    // 鏡頭不支援所選解析度時，顯示實際退回的解析度
+                    val want = s.videoMaxLongEdge
+                    val heights = info.videoHeights
+                    val h = if (heights.isEmpty() || want in heights) want
+                    else heights.filter { it < want }.maxOrNull() ?: heights.minOrNull() ?: want
+                    append(if (h == 2160) "4K" else "${h}p")
+                    if (h == 2160 && s.videoAspect != AspectMode.R16_9) append("(2880×2160)")
+                    append("・${s.videoAspect.label}・${info.videoFpsActive}fps")
+                    append(if (info.videoHevcActive) "・H.265" else "・H.264")
+                    append("・碼率${s.videoSizePreset.label}")
+                    if (ui.pendingSaves > 0) append("・處理中 ${ui.pendingSaves}")
+                } else buildString {
                     if (s.alsoSaveOriginal) append("原圖+")
                     append(if (s.targetSizeKb > 0) "~${s.targetSizeKb}KB" else "不限大小")
                     if (s.maxLongEdge > 0) append("・${s.maxLongEdge}px")

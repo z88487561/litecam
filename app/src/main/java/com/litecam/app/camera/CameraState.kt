@@ -25,6 +25,9 @@ data class CameraInfoState(
     /** 目前鏡頭支援的錄影高度與是否有 60fps；空清單 = 還不知道。 */
     val videoHeights: List<Int> = emptyList(),
     val has60Fps: Boolean = false,
+    /** 實際綁定成功的錄影幀率與編碼（不支援時會退回，可能和設定不同）。 */
+    val videoFpsActive: Int = 30,
+    val videoHevcActive: Boolean = false,
 )
 
 data class CameraConfig(
