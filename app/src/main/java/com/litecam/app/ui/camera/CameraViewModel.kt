@@ -1000,6 +1000,9 @@ class CameraViewModel(private val app: App) : ViewModel() {
     fun lastPhotoUri(): Uri? = settingsRepo.lastPhotoUri?.let(Uri::parse)
 
     /** 回到前景時呼叫：縮圖指向的照片若已被刪除（例如在系統相簿），改成最新的一張或清空。 */
+    /** 最後一張照片（還存在才回傳），給系統相簿開啟用。 */
+    fun lastPhoto(): Uri? = settingsRepo.lastPhotoUri?.let(Uri::parse)?.takeIf { uriExists(it) }
+
     fun refreshThumb() { viewModelScope.launch { refreshThumbSuspend() } }
 
     private suspend fun refreshThumbSuspend() = withContext(Dispatchers.IO) {

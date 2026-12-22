@@ -117,6 +117,7 @@ class CameraXController(
                 else -> Surface.ROTATION_90
             }
             imageCapture?.targetRotation = rotation   // 讓橫拍的 EXIF 方向正確（App 本身鎖直向）
+            videoCapture?.targetRotation = rotation   // 橫向錄影方向
         }
     }
 

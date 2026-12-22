@@ -55,25 +55,24 @@ class MainActivity : ComponentActivity() {
     private fun hasMicrophonePermission() =
         ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
-    private fun openSystemGallery() {
-        val gallery = Intent(Intent.ACTION_MAIN).apply {
-            addCategory(Intent.CATEGORY_APP_GALLERY)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    /** 長按縮圖：用 REVIEW 開最後一張照片，可在系統相簿左右滑動。 */
+    private fun openLatestPhoto() {
+        val uri = vm.lastPhoto() ?: return openGalleryApp()
+        val type = contentResolver.getType(uri) ?: "image/*"
+        for (action in listOf("com.android.camera.action.REVIEW", "android.provider.action.REVIEW", Intent.ACTION_VIEW)) {
+            val intent = Intent(action).setDataAndType(uri, type)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            if (runCatching { startActivity(intent) }.isSuccess) return
         }
-        val mediaBrowser = Intent(Intent.ACTION_VIEW).apply {
-            data = Uri.parse("content://media/external/images/media")
-            type = "vnd.android.cursor.dir/image"
-        }
-        val launch = if (gallery.resolveActivity(packageManager) != null) gallery
-        else if (mediaBrowser.resolveActivity(packageManager) != null) mediaBrowser
-        else null
-        if (launch == null) {
-            Toast.makeText(this, "找不到可用的相簿 App", Toast.LENGTH_SHORT).show()
-            return
-        }
-        try {
-            startActivity(launch)
-        } catch (e: Exception) {
+        openGalleryApp()
+    }
+
+    /** 像點桌面圖示一樣開啟預設相簿，停在相簿 App 自己記住的分頁。 */
+    private fun openGalleryApp() {
+        val selector = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_GALLERY)
+        val pkg = packageManager.resolveActivity(selector, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName
+        val launch = pkg?.let { packageManager.getLaunchIntentForPackage(it) } ?: selector
+        if (runCatching { startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isFailure) {
             Toast.makeText(this, "無法開啟相簿 App", Toast.LENGTH_SHORT).show()
         }
     }
@@ -139,7 +138,8 @@ class MainActivity : ComponentActivity() {
                 CameraScreen(
                     vm = vm,
                     onOpenSettings = { if (!vm.ui.value.busyRecording) showSettings = true },
-                    onOpenGallery = { if (!vm.ui.value.busyRecording) openSystemGallery() },
+                    onOpenGallery = { if (!vm.ui.value.busyRecording) openGalleryApp() },
+                    onLongPressGallery = { if (!vm.ui.value.busyRecording) openLatestPhoto() },
                     onRequestVideo = {
                         if (hasMicrophonePermission()) vm.startVideo(true)
                         else microphoneLauncher.launch(Manifest.permission.RECORD_AUDIO)
