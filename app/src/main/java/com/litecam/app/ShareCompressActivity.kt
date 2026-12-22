@@ -46,6 +46,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import android.graphics.BitmapFactory
 
 /**
  * 相簿「分享」→ 隨手拍：把選取的照片依「檔案大小上限／長邊像素」壓小，存到 DCIM/LiteCam/壓縮，
@@ -83,6 +84,7 @@ class ShareCompressActivity : ComponentActivity() {
     private fun Screen(uris: List<Uri>, settingKb: Int, maxEdge: Int) {
         val sizes = listOf(100, 200, 300, 400, 500, 800, 1000, 2000)
         var targetKb by remember { mutableIntStateOf(if (settingKb in sizes) settingKb else 300) }
+        var outputFormat by remember { mutableStateOf("JPEG") }
         var running by remember { mutableStateOf(false) }
         var done by remember { mutableIntStateOf(0) }
         var finished by remember { mutableStateOf(false) }
@@ -113,13 +115,18 @@ class ShareCompressActivity : ComponentActivity() {
                         )
                     }
                 }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("JPEG", "PNG").forEach { format ->
+                        FilterChip(selected = outputFormat == format, onClick = { outputFormat = format }, label = { Text(format) })
+                    }
+                }
                 Button(
                     onClick = {
                         running = true
                         lifecycleScope.launch {
                             val acc = mutableListOf<Item>()
                             for (u in uris) {
-                                acc += compressOne(u, targetKb, maxEdge)
+                                acc += compressOne(u, targetKb, maxEdge, outputFormat)
                                 done = acc.size
                             }
                             rows = acc
@@ -161,7 +168,7 @@ class ShareCompressActivity : ComponentActivity() {
     }
 
     /** 單張：複製到暫存 → 縮圖＋銳化＋壓到上限 → 存檔。一張失敗不影響其他張。 */
-    private suspend fun compressOne(uri: Uri, targetKb: Int, maxEdge: Int): Item = withContext(Dispatchers.IO) {
+    private suspend fun compressOne(uri: Uri, targetKb: Int, maxEdge: Int, format: String): Item = withContext(Dispatchers.IO) {
         val name = displayName(uri)
         val tmp = File(cacheDir, "share_${System.nanoTime()}.tmp")
         try {
@@ -180,8 +187,17 @@ class ShareCompressActivity : ComponentActivity() {
                 ),
             )
             val base = name.substringBeforeLast('.', name)
-            val saved = container.saver.save(bytes, "${base}_${targetKb}KB.jpg", container.settings.value.saveTreeUri, "壓縮")
-            Item(name, before, bytes.size.toLong(), saved.uri, null)
+            val (outputBytes, extension) = if (format == "PNG") {
+                val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    ?: return@withContext Item(name, before, 0, null, "無法建立 PNG")
+                java.io.ByteArrayOutputStream().use { out ->
+                    bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+                    bitmap.recycle()
+                    out.toByteArray() to "png"
+                }
+            } else bytes to "jpg"
+            val saved = container.saver.save(outputBytes, "${base}_${targetKb}KB.$extension", container.settings.value.saveTreeUri, "壓縮")
+            Item(name, before, outputBytes.size.toLong(), saved.uri, null)
         } catch (e: Exception) {
             Item(name, 0, 0, null, "失敗：${e.message ?: e.javaClass.simpleName}")
         } finally {
@@ -198,7 +214,7 @@ class ShareCompressActivity : ComponentActivity() {
     private fun share(uris: List<Uri>) {
         val send = if (uris.size == 1) Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris[0])
         else Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
-        send.type = "image/jpeg"
+        send.type = if (uris.any { it.toString().endsWith(".png", ignoreCase = true) }) "*/*" else "image/jpeg"
         send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         startActivity(Intent.createChooser(send, "分享壓縮後的照片"))
     }

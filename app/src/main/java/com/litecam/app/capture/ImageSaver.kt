@@ -87,7 +87,9 @@ class ImageSaver internal constructor(private val storage: ImageStorage) {
             val dir = if (folder == null) root else {
                 root.findFile(folder)?.takeIf { it.isDirectory } ?: root.createDirectory(folder) ?: return null
             }
-            return dir.createFile("image/jpeg", name.removeSuffix(".jpg"))?.uri
+            val mime = if (name.endsWith(".png", ignoreCase = true)) "image/png" else "image/jpeg"
+            val baseName = name.substringBeforeLast('.', name)
+            return dir.createFile(mime, baseName)?.uri
         }
 
         override fun writeTreeFile(uri: Uri, bytes: ByteArray) {
@@ -100,7 +102,7 @@ class ImageSaver internal constructor(private val storage: ImageStorage) {
         override fun insertMediaStore(name: String, folder: String?): Uri? {
             val values = ContentValues().apply {
                 put(MediaStore.Images.Media.DISPLAY_NAME, name)
-                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                put(MediaStore.Images.Media.MIME_TYPE, if (name.endsWith(".png", ignoreCase = true)) "image/png" else "image/jpeg")
                 put(MediaStore.Images.Media.RELATIVE_PATH, if (folder == null) "DCIM/LiteCam" else "DCIM/LiteCam/$folder")
                 put(MediaStore.Images.Media.DATE_TAKEN, System.currentTimeMillis())
                 put(MediaStore.Images.Media.IS_PENDING, 1)

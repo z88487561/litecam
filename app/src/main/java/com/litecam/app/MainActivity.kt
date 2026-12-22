@@ -8,6 +8,7 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.KeyEvent
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -37,7 +38,6 @@ import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.litecam.app.ui.camera.CameraScreen
 import com.litecam.app.ui.camera.CameraViewModel
-import com.litecam.app.ui.gallery.GalleryScreen
 import com.litecam.app.ui.settings.SettingsScreen
 import com.litecam.app.ui.theme.LiteCamTheme
 
@@ -51,6 +51,30 @@ class MainActivity : ComponentActivity() {
 
     private fun hasCameraPermission() =
         ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+
+    private fun hasMicrophonePermission() =
+        ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    private fun openSystemGallery() {
+        val uri = vm.lastPhotoUri()
+        if (uri == null) {
+            Toast.makeText(this, "尚未拍攝照片", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val view = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "image/*")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        if (view.resolveActivity(packageManager) == null) {
+            Toast.makeText(this, "找不到可用的相簿 App", Toast.LENGTH_SHORT).show()
+            return
+        }
+        try {
+            startActivity(view)
+        } catch (e: Exception) {
+            Toast.makeText(this, "無法開啟相簿 App", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val t0 = SystemClock.elapsedRealtime()
@@ -74,15 +98,18 @@ class MainActivity : ComponentActivity() {
             granted = it
             askedOnce = true
         }
+        val microphoneLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
+            vm.startVideo(allowed)
+            if (!allowed) Toast.makeText(this@MainActivity, "未授予麥克風，將錄製無聲影片", Toast.LENGTH_SHORT).show()
+        }
         LaunchedEffect(Unit) { if (!granted) launcher.launch(Manifest.permission.CAMERA) }
 
         val settings by vm.settings.collectAsStateWithLifecycle()
         var showSettings by remember { mutableStateOf(false) }
-        var showGallery by remember { mutableStateOf(false) }
-        LaunchedEffect(showSettings, showGallery) { vm.setInSettings(showSettings || showGallery) }
+        LaunchedEffect(showSettings) { vm.setInSettings(showSettings) }
         // 進相簿或設定頁都要關閉相機：預覽已經看不到，不必讓相機在背景繼續跑（耗電、發熱）
-        LaunchedEffect(showGallery, showSettings) { if (showGallery || showSettings) vm.releaseCamera() }
-        BackHandler(enabled = showSettings || showGallery) { showSettings = false; showGallery = false }
+        LaunchedEffect(showSettings) { if (showSettings) vm.releaseCamera() }
+        BackHandler(enabled = showSettings) { showSettings = false }
 
         when {
             !granted -> Column(
@@ -106,12 +133,15 @@ class MainActivity : ComponentActivity() {
                 }
             }
             showSettings -> SettingsScreen(vm = vm, onBack = { showSettings = false })
-            showGallery -> GalleryScreen(vm = vm, onBack = { showGallery = false })
             else -> Box(Modifier.fillMaxSize()) {
                 CameraScreen(
                     vm = vm,
                     onOpenSettings = { if (!vm.ui.value.busyRecording) showSettings = true },
-                    onOpenGallery = { if (!vm.ui.value.busyRecording) showGallery = true },
+                    onOpenGallery = { if (!vm.ui.value.busyRecording) openSystemGallery() },
+                    onRequestVideo = {
+                        if (hasMicrophonePermission()) vm.startVideo(true)
+                        else microphoneLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    },
                 )
             }
         }

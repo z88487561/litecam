@@ -27,17 +27,21 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AspectRatio
-import androidx.compose.material.icons.rounded.BrandingWatermark
+import androidx.compose.material.icons.automirrored.rounded.BrandingWatermark
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Layers
@@ -117,6 +121,7 @@ fun CameraScreen(
     vm: CameraViewModel,
     onOpenSettings: () -> Unit,
     onOpenGallery: () -> Unit,
+    onRequestVideo: () -> Unit,
 ) {
     val context = LocalContext.current
     val activity = context as ComponentActivity
@@ -196,6 +201,7 @@ fun CameraScreen(
     LaunchedEffect(ui.message) { if (ui.message != null) { delay(2200); vm.clearMessage() } }
 
     BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
+        val isLandscape = constraints.maxWidth > constraints.maxHeight
         val fullRatio = remember(constraints.maxWidth, constraints.maxHeight) {
             Rational(constraints.maxWidth.coerceAtLeast(1), constraints.maxHeight.coerceAtLeast(1))
         }
@@ -206,7 +212,8 @@ fun CameraScreen(
         // 「同時保留原圖」「畫質優先」只在相機模式有作用：進出相機模式時要重新綁定相機套用（只在這兩項有開時才會觸發）
         val photoExtras = ui.mode == CameraMode.PHOTO && (s.alsoSaveOriginal || s.qualityFirst)
         LaunchedEffect(
-            s.useFrontCamera, s.maxLongEdge, s.alsoSaveOriginal, s.qualityFirst, photoExtras, previewView, useLutKey, ui.rebindTick
+            s.useFrontCamera, s.maxLongEdge, s.alsoSaveOriginal, s.qualityFirst, s.videoSizePreset,
+            s.videoMaxLongEdge, photoExtras, previewView, useLutKey, ui.rebindTick
         ) { vm.bind(activity, previewView, fullRatio) }
 
         val full = s.aspect == AspectMode.FULL
@@ -336,9 +343,16 @@ fun CameraScreen(
         // 9:16 或全螢幕時，取景框會延伸到底部控制欄後面，所以一律加一層漸層讓文字和按鈕看得清楚
         // （4:3、1:1 時底下本來就是黑色，漸層看不出來）
         val gradient = Modifier.background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xAA000000))))
-        Column(
+        val controlsModifier = if (isLandscape) {
+            Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(220.dp)
+                .background(Color(0xAA000000)).navigationBarsPadding()
+                .verticalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 8.dp)
+        } else {
             Modifier.align(Alignment.BottomCenter).fillMaxWidth().then(gradient)
-                .navigationBarsPadding().padding(bottom = 8.dp),
+                .navigationBarsPadding().padding(bottom = 8.dp)
+        }
+        Column(
+            controlsModifier,
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -426,11 +440,14 @@ fun CameraScreen(
                     }
                     ShutterButton(
                         mode = ui.mode,
-                        running = ui.tl.running || ui.le.running,
+                        running = ui.tl.running || ui.le.running || ui.videoRecording,
                         burst = s.burst && s.timerSec == 0 && ui.mode == CameraMode.PHOTO,
                         timerSec = s.timerSec,
                         countdown = ui.countdown,
-                        onTap = { vm.onShutter() },
+                        onTap = {
+                            if (ui.mode == CameraMode.VIDEO && !ui.videoRecording) onRequestVideo()
+                            else vm.onShutter()
+                        },
                         onBurstStart = { vm.startBurst() },
                         onBurstStop = { vm.stopBurst() },
                     )
@@ -532,7 +549,7 @@ private fun QuickPanel(
                 if (ghostLevel == 0) "疊圖" else "疊圖 ${listOf(0, 30, 50, 70)[ghostLevel]}%",
                 ghostLevel > 0, m
             ) { vm.cycleGhost() }
-            QuickTile(Icons.Rounded.BrandingWatermark, "浮水印", s.watermarkEnabled, m) {
+            QuickTile(Icons.AutoMirrored.Rounded.BrandingWatermark, "浮水印", s.watermarkEnabled, m) {
                 vm.update { it.copy(watermarkEnabled = !it.watermarkEnabled) }
             }
             QuickTile(Icons.Rounded.Folder, "分組", s.groupFolders, m) {
@@ -716,7 +733,7 @@ private fun ShutterButton(
         Canvas(Modifier.fillMaxSize()) {
             val r = size.minDimension / 2
             drawCircle(Color.White, radius = r - 2.dp.toPx(), style = Stroke(width = 4.dp.toPx()))
-            if ((mode == CameraMode.TIMELAPSE || mode == CameraMode.LONG_EXPOSURE) && running) {
+            if ((mode == CameraMode.TIMELAPSE || mode == CameraMode.LONG_EXPOSURE || mode == CameraMode.VIDEO) && running) {
                 val side = r * 0.9f
                 drawRoundRect(
                     RecordRed,
@@ -729,7 +746,7 @@ private fun ShutterButton(
                 drawCircle(
                     when {
                         burst -> Accent
-                        mode == CameraMode.TIMELAPSE || mode == CameraMode.LONG_EXPOSURE -> RecordRed
+                        mode == CameraMode.TIMELAPSE || mode == CameraMode.LONG_EXPOSURE || mode == CameraMode.VIDEO -> RecordRed
                         else -> Color.White
                     },
                     radius = inner,
@@ -737,7 +754,7 @@ private fun ShutterButton(
             }
         }
         // 倒數設定與倒數數字：三種模式都顯示（縮時／長曝光進行中不顯示，因為停止時不倒數）
-        val showTimerBadge = if (mode == CameraMode.PHOTO) !burst else !running
+        val showTimerBadge = if (mode == CameraMode.PHOTO) !burst else (mode != CameraMode.VIDEO && !running)
         if (showTimerBadge && (countdown > 0 || timerSec > 0)) {
             Text(
                 text = if (countdown > 0) countdown.toString() else "${timerSec}s",

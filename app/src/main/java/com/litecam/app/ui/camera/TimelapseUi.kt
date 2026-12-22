@@ -1,16 +1,22 @@
 package com.litecam.app.ui.camera
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -20,6 +26,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -29,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.litecam.app.settings.CameraSettings
 import com.litecam.app.settings.TimelapseLimit
+import kotlinx.coroutines.launch
 
 // ======================= 縮時（間隔攝影）=======================
 
@@ -116,15 +126,90 @@ internal fun TimelapsePanel(
     }
 
     when (input) {
-        "interval" -> NumberInputDialog("拍攝間隔", "秒", interval, { v ->
-            onUpdate { it.copy(tlIntervalSec = v.coerceIn(1, 86400)) }; input = null
-        }) { input = null }
+        "interval" -> DurationWheelDialog(
+            title = "拍攝間隔",
+            initialSeconds = interval.coerceIn(1, 86400),
+            allowManualStop = false,
+            onConfirm = { v ->
+                onUpdate { it.copy(tlIntervalSec = v.coerceIn(1, 86400)) }; input = null
+            },
+            onDismiss = { input = null },
+        )
         "count" -> NumberInputDialog("拍攝張數", "張", s.tlCount, { v ->
             onUpdate { it.copy(tlCount = v.coerceIn(1, 100000)) }; input = null
         }) { input = null }
-        "duration" -> NumberInputDialog("拍攝時間", "分鐘", s.tlDurationMin, { v ->
-            onUpdate { it.copy(tlDurationMin = v.coerceIn(1, 14400)) }; input = null
-        }) { input = null }
+        "duration" -> DurationWheelDialog(
+            title = "拍攝時間",
+            initialSeconds = s.tlDurationMin.coerceIn(1, 14400) * 60,
+            allowManualStop = false,
+            onConfirm = { v ->
+                onUpdate { it.copy(tlDurationMin = (v / 60).coerceIn(1, 14400)) }; input = null
+            },
+            onDismiss = { input = null },
+        )
+    }
+}
+
+@Composable
+private fun DurationWheelDialog(
+    title: String,
+    initialSeconds: Int,
+    allowManualStop: Boolean,
+    onConfirm: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var hours by remember { mutableStateOf(initialSeconds / 3600) }
+    var minutes by remember { mutableStateOf((initialSeconds % 3600) / 60) }
+    var seconds by remember { mutableStateOf(initialSeconds % 60) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                WheelColumn((0..23).toList(), hours, "時") { hours = it }
+                WheelColumn((0..59).toList(), minutes, "分") { minutes = it }
+                WheelColumn((0..59).toList(), seconds, "秒") { seconds = it }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val value = hours * 3600 + minutes * 60 + seconds
+                if (allowManualStop || value > 0) onConfirm(if (value > 0) value else 1)
+            }) { Text("確定") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}
+
+@Composable
+private fun WheelColumn(values: List<Int>, selected: Int, suffix: String, onSelected: (Int) -> Unit) {
+    val index = values.indexOf(selected).coerceAtLeast(0)
+    val state = rememberLazyListState(index)
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(index) { if (state.firstVisibleItemIndex != index) state.scrollToItem(index) }
+    LaunchedEffect(state) {
+        snapshotFlow { state.isScrollInProgress }.collect { scrolling ->
+            if (!scrolling) values.getOrNull(state.firstVisibleItemIndex)?.let(onSelected)
+        }
+    }
+    LazyColumn(
+        state = state,
+        modifier = Modifier.height(144.dp).width(72.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 48.dp),
+    ) {
+        itemsIndexed(values) { i, v ->
+            val active = i == state.firstVisibleItemIndex
+            Text(
+                "$v$suffix",
+                fontSize = if (active) 18.sp else 15.sp,
+                color = if (active) Accent else Color(0xAAFFFFFF),
+                modifier = Modifier.padding(vertical = 10.dp).clickable {
+                    onSelected(v)
+                    scope.launch { state.animateScrollToItem(i) }
+                },
+            )
+        }
     }
 }
 

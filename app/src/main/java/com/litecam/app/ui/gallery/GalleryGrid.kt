@@ -1,5 +1,6 @@
 package com.litecam.app.ui.gallery
 
+import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -357,10 +358,11 @@ private fun DayHeader(h: GridRow.Header, selecting: Boolean, allSelected: Boolea
 }
 
 @Composable
+@SuppressLint("ProduceStateDoesNotAssignValue")
 private fun PhotoCell(item: GalleryItem, selecting: Boolean, isSelected: Boolean) {
     val context = LocalContext.current
     val bmp by produceState<Bitmap?>(null, item.uri) {
-        value = withContext(Dispatchers.IO) { ImageLoader.loadCached(context, item.uri, 320)?.bitmap }
+        this.value = withContext(Dispatchers.IO) { ImageLoader.loadCached(context, item.uri, 320)?.bitmap }
     }
     Box(Modifier.aspectRatio(1f).background(MaterialTheme.colorScheme.surfaceVariant)) {
         bmp?.let {

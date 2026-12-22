@@ -35,4 +35,7 @@ data class CameraConfig(
     val jpegQuality: Int = 92,
     /** 畫質優先：MAXIMIZE_QUALITY ＋ 高品質降噪／邊緣強化（只作用在拍照，不影響預覽）。 */
     val qualityFirst: Boolean = false,
+    val videoSizePreset: com.litecam.app.settings.VideoSizePreset =
+        com.litecam.app.settings.VideoSizePreset.MEDIUM,
+    val videoMaxLongEdge: Int = 1080,
 )

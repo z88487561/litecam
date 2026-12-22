@@ -1,6 +1,9 @@
 package com.litecam.app.camera
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
+import android.annotation.SuppressLint
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CaptureRequest
 import android.os.SystemClock
@@ -28,6 +31,13 @@ import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.camera.video.FileOutputOptions
+import androidx.camera.video.Quality
+import androidx.camera.video.QualitySelector
+import androidx.camera.video.VideoRecordEvent
+import androidx.camera.video.Recorder
+import androidx.camera.video.Recording
+import androidx.camera.video.VideoCapture
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
@@ -49,6 +59,7 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 @OptIn(ExperimentalCamera2Interop::class)
+@SuppressLint("UnsafeOptInUsageError")
 class CameraXController(
     private val app: Context,
     private val liveEffects: LiveEffectProvider = NoLiveEffect,
@@ -58,6 +69,10 @@ class CameraXController(
     private var provider: ProcessCameraProvider? = null
     private var camera: Camera? = null
     private var imageCapture: ImageCapture? = null
+    private var videoCapture: VideoCapture<Recorder>? = null
+    private var recording: Recording? = null
+    private var videoFile: File? = null
+    private var videoStoppedCallback: ((File) -> Unit)? = null
     private var previewRef: WeakReference<PreviewView>? = null
 
     private var zoomLive: LiveData<ZoomState>? = null
@@ -110,7 +125,7 @@ class CameraXController(
     private suspend fun provider(): ProcessCameraProvider =
         provider ?: ProcessCameraProvider.getInstance(app).awaitOn(app).also { provider = it }
 
-    private class UseCases(val preview: Preview, val capture: ImageCapture, val group: UseCaseGroup)
+    private class UseCases(val preview: Preview, val capture: ImageCapture, val video: VideoCapture<Recorder>, val group: UseCaseGroup)
 
     /** 這顆相機有沒有「高品質」降噪／邊緣強化模式（沒有就不要設，避免拍照請求被拒絕）。 */
     private fun supportsHighQualityProcessing(p: ProcessCameraProvider, selector: CameraSelector): Pair<Boolean, Boolean> {
@@ -174,6 +189,18 @@ class CameraXController(
             )
         }
         val capture = captureBuilder.build()
+        val quality = when {
+            config.videoMaxLongEdge > 0 && config.videoMaxLongEdge <= 720 -> Quality.SD
+            config.videoMaxLongEdge > 0 && config.videoMaxLongEdge <= 1080 -> Quality.FHD
+            config.videoMaxLongEdge > 0 && config.videoMaxLongEdge <= 2160 -> Quality.UHD
+            config.videoSizePreset == com.litecam.app.settings.VideoSizePreset.SMALL -> Quality.SD
+            config.videoSizePreset == com.litecam.app.settings.VideoSizePreset.MEDIUM -> Quality.FHD
+            else -> Quality.HIGHEST
+        }
+        val recorder = Recorder.Builder()
+            .setQualitySelector(QualitySelector.from(quality))
+            .build()
+        val video = VideoCapture.withOutput(recorder)
 
         val viewPort = ViewPort.Builder(Rational(3, 4), Surface.ROTATION_0)
             .setScaleType(ViewPort.FILL_CENTER)
@@ -183,11 +210,12 @@ class CameraXController(
             .setViewPort(viewPort)
             .addUseCase(preview)
             .addUseCase(capture)
+            .addUseCase(video)
             .apply {
                 if (config.useLutEffect) liveEffects.createEffect()?.let { addEffect(it) }
             }
             .build()
-        return UseCases(preview, capture, group)
+        return UseCases(preview, capture, video, group)
     }
 
     override suspend fun bind(owner: LifecycleOwner, previewView: PreviewView, config: CameraConfig) {
@@ -205,6 +233,7 @@ class CameraXController(
         val cam = p.bindToLifecycle(owner, selector, uc.group)
         camera = cam
         imageCapture = uc.capture
+        videoCapture = uc.video
         boundOwner = owner
         owner.lifecycle.addObserver(orientationLifecycleObserver)
         if (owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) orientationListener.enable()
@@ -252,6 +281,9 @@ class CameraXController(
         provider?.unbindAll()
         camera = null
         imageCapture = null
+        videoCapture = null
+        recording?.stop()
+        recording = null
     }
 
     override fun setFlash(mode: FlashSetting) {
@@ -342,6 +374,41 @@ class CameraXController(
                 }
             })
         }
+    }
+
+    override fun startVideo(file: File, audioEnabled: Boolean): Boolean {
+        val vc = videoCapture ?: return false
+        if (recording != null) return false
+        videoFile = file
+        return try {
+            val recorder = vc.output
+            var pending = recorder.prepareRecording(app, FileOutputOptions.Builder(file).build())
+            if (audioEnabled &&
+                androidx.core.content.ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                pending = pending.withAudioEnabled()
+            }
+            recording = pending.start(mainExecutor) { event ->
+                if (event is VideoRecordEvent.Finalize) {
+                    val callback = videoStoppedCallback
+                    videoStoppedCallback = null
+                    recording = null
+                    if (event.error != VideoRecordEvent.Finalize.ERROR_NONE) file.delete()
+                    else callback?.invoke(file)
+                }
+            }
+            true
+        } catch (e: Exception) {
+            Log.e("CameraXController", "video start failed", e)
+            videoFile = null
+            false
+        }
+    }
+
+    override fun stopVideo(onStopped: (File) -> Unit) {
+        videoStoppedCallback = onStopped
+        recording?.stop()
     }
 
     private companion object {

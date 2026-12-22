@@ -14,6 +14,14 @@ enum class TimelapseLimit(val label: String) { NONE("不限"), COUNT("張數"), 
 
 enum class ThemeMode(val label: String) { SYSTEM("跟隨系統"), LIGHT("淺色"), DARK("深色") }
 
+enum class VideoSizePreset(val label: String) {
+    SMALL("小"), MEDIUM("中"), LARGE("大")
+}
+
+enum class WatermarkTemplate(val label: String) {
+    NONE("無模板"), BRAND("品牌"), LOCATION("地點"), CAMERA("相機")
+}
+
 /** 場景模式：對應一組預設濾鏡（見 ScenePresets）。 */
 enum class SceneMode { AUTO, LANDSCAPE, PORTRAIT, FOOD }
 
@@ -83,4 +91,8 @@ data class CameraSettings(
     val watermarkTime: Boolean = true,
     val watermarkText: String = "",
     val watermarkPos: WatermarkPosition = WatermarkPosition.BOTTOM_RIGHT,
+    val watermarkTemplate: WatermarkTemplate = WatermarkTemplate.NONE,
+    // 錄影：比例沿用拍照 aspect；以下為碼率／解析度檔位與常用長邊設定。
+    val videoSizePreset: VideoSizePreset = VideoSizePreset.MEDIUM,
+    val videoMaxLongEdge: Int = 1080,
 )

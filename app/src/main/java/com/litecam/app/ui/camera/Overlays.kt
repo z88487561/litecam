@@ -18,7 +18,6 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
@@ -62,14 +61,17 @@ fun LevelOverlay(state: LevelState, modifier: Modifier = Modifier) {
     Canvas(modifier) {
         val color = if (state.isLevel) Accent else Color(0xCCFFFFFF)
         val cx = size.width / 2; val cy = size.height / 2
-        val half = 60.dp.toPx()
-        // 固定刻度（左右）
-        drawLine(color.copy(alpha = 0.5f), Offset(cx - half - 28.dp.toPx(), cy), Offset(cx - half - 8.dp.toPx(), cy), 3f)
-        drawLine(color.copy(alpha = 0.5f), Offset(cx + half + 8.dp.toPx(), cy), Offset(cx + half + 28.dp.toPx(), cy), 3f)
-        // 會旋轉的水平線
-        rotate(degrees = -state.angleDeg, pivot = Offset(cx, cy)) {
-            drawLine(color, Offset(cx - half, cy), Offset(cx + half, cy), 4f)
-        }
+        val arm = 72.dp.toPx()
+        val tick = 12.dp.toPx()
+        drawLine(color.copy(alpha = 0.55f), Offset(cx - arm, cy), Offset(cx - tick, cy), 2f)
+        drawLine(color.copy(alpha = 0.55f), Offset(cx + tick, cy), Offset(cx + arm, cy), 2f)
+        drawLine(color.copy(alpha = 0.55f), Offset(cx, cy - arm), Offset(cx, cy - tick), 2f)
+        drawLine(color.copy(alpha = 0.55f), Offset(cx, cy + tick), Offset(cx, cy + arm), 2f)
+        val bubbleRange = 52.dp.toPx()
+        val bx = (cx + (state.rollDeg / 45f).coerceIn(-1f, 1f) * bubbleRange)
+        val by = (cy + (state.pitchDeg / 45f).coerceIn(-1f, 1f) * bubbleRange)
+        drawCircle(color, radius = 10.dp.toPx(), center = Offset(bx, by))
+        drawCircle(Color.Black.copy(alpha = 0.55f), radius = 3.dp.toPx(), center = Offset(bx, by))
     }
 }
 

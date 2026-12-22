@@ -2,9 +2,11 @@ package com.litecam.app.ui.camera
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.content.ContentValues
 import android.net.Uri
 import android.os.Process
 import android.os.SystemClock
+import android.provider.MediaStore
 import android.util.Log
 import android.util.Rational
 import androidx.camera.core.ImageCaptureException
@@ -75,6 +77,7 @@ enum class CameraMode(val label: String) {
     TIMELAPSE("縮時"),
     PHOTO("相機"),
     LONG_EXPOSURE("長曝光"),
+    VIDEO("影片"),
 }
 
 /** 間隔攝影狀態。total=0 表示不限張數。 */
@@ -115,8 +118,9 @@ data class CameraUiState(
     val ghost: Bitmap? = null,
     /** 0 = 關；1/2/3 = 30%/50%/70% 不透明度。 */
     val ghostLevel: Int = 0,
+    val videoRecording: Boolean = false,
 ) {
-    val busyRecording: Boolean get() = tl.running || le.running || le.processing
+    val busyRecording: Boolean get() = tl.running || le.running || le.processing || videoRecording
 }
 
 class CameraViewModel(private val app: App) : ViewModel() {
@@ -226,7 +230,9 @@ class CameraViewModel(private val app: App) : ViewModel() {
                 owner, pv,
                 CameraConfig(
                     front = s.useFrontCamera,
-                    targetLongEdge = if (s.alsoSaveOriginal) 0 else s.maxLongEdge,
+                    // 原生解析度先進入拍攝管線，再依使用者選擇縮到指定長邊；
+                    // 這可避免相機端預先裁切造成的二次縮放與品質損失。
+                    targetLongEdge = 0,
                     flash = if (s.useFrontCamera && s.flash == FlashSetting.TORCH) FlashSetting.OFF else s.flash,
                     // 之後會縮圖／重新壓縮：先用 100 輸出，最後只留一次有損壓縮
                     jpegQuality = when {
@@ -236,6 +242,8 @@ class CameraViewModel(private val app: App) : ViewModel() {
                     },
                     useLutEffect = s.lutId != null || _ui.value.lutEffectAttached,
                     qualityFirst = s.qualityFirst,
+                    videoSizePreset = s.videoSizePreset,
+                    videoMaxLongEdge = s.videoMaxLongEdge,
                 )
             )
             // 縮時／長曝光進行中若相機被重新綁定（例如自救），重新套用鎖定
@@ -422,6 +430,11 @@ class CameraViewModel(private val app: App) : ViewModel() {
     fun onShutter() {
         val state = _ui.value
         val mode = state.mode
+        if (mode == CameraMode.VIDEO) {
+            if (state.videoRecording) stopVideo()
+            else startVideo(false)
+            return
+        }
         // 進行中的縮時／長曝光：快門鍵 = 停止／完成並合成
         if (mode == CameraMode.TIMELAPSE && state.tl.running) { stopTimelapse(); return }
         if (mode == CameraMode.LONG_EXPOSURE) {
@@ -436,6 +449,7 @@ class CameraViewModel(private val app: App) : ViewModel() {
             CameraMode.PHOTO -> ::requestCapture
             CameraMode.TIMELAPSE -> ::startTimelapse
             CameraMode.LONG_EXPOSURE -> ::startLongExposure
+            CameraMode.VIDEO -> { { startVideo(false) } }
         }
         val t = settingsRepo.value.timerSec
         if (t <= 0) { start(); return }
@@ -449,6 +463,46 @@ class CameraViewModel(private val app: App) : ViewModel() {
             // start() 內會 cancel countdownJob；先清掉自己，避免倒數協程把自己取消
             countdownJob = null
             if (_ui.value.mode == mode) start()
+        }
+    }
+
+    fun startVideo(audioEnabled: Boolean = false) {
+        val file = File(app.cacheDir, "video_${System.currentTimeMillis()}.mp4")
+        if (!camera.startVideo(file, audioEnabled)) {
+            postMessage("無法開始錄影")
+            return
+        }
+        _ui.update { it.copy(videoRecording = true) }
+    }
+
+    private fun stopVideo() {
+        camera.stopVideo { file ->
+            viewModelScope.launch(Dispatchers.IO) {
+                try {
+                    val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+                    val values = ContentValues().apply {
+                        put(MediaStore.Video.Media.DISPLAY_NAME, "LV_$stamp.mp4")
+                        put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+                        put(MediaStore.Video.Media.RELATIVE_PATH, "DCIM/LiteCam")
+                        put(MediaStore.Video.Media.IS_PENDING, 1)
+                    }
+                    val uri = app.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+                        ?: error("無法建立影片檔案")
+                    app.contentResolver.openOutputStream(uri)?.use { output ->
+                        file.inputStream().use { input -> input.copyTo(output) }
+                    } ?: error("無法寫入影片")
+                    app.contentResolver.update(uri, ContentValues().apply {
+                        put(MediaStore.Video.Media.IS_PENDING, 0)
+                    }, null, null)
+                    postMessage("影片已儲存")
+                } catch (e: Exception) {
+                    Log.e(TAG, "video save failed", e)
+                    postMessage("影片存檔失敗")
+                } finally {
+                    file.delete()
+                    _ui.update { it.copy(videoRecording = false) }
+                }
+            }
         }
     }
 
@@ -931,7 +985,13 @@ class CameraViewModel(private val app: App) : ViewModel() {
         if (s.screenMode) add(ScreenModeProcessor())
         // 浮水印放最後：在最終尺寸上繪製，不會被鏡像、裁切或濾鏡影響
         if (s.watermarkEnabled) {
-            val lines = WatermarkText.lines(s.watermarkTime, s.watermarkText, takenAt)
+            val templateText = when (s.watermarkTemplate) {
+                com.litecam.app.settings.WatermarkTemplate.NONE -> s.watermarkText
+                com.litecam.app.settings.WatermarkTemplate.BRAND -> "LiteCam"
+                com.litecam.app.settings.WatermarkTemplate.LOCATION -> "地點"
+                com.litecam.app.settings.WatermarkTemplate.CAMERA -> "LiteCam Camera"
+            }
+            val lines = WatermarkText.lines(s.watermarkTime, templateText, takenAt)
             if (lines.isNotEmpty()) add(WatermarkProcessor(lines, s.watermarkPos))
         }
     }

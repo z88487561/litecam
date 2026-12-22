@@ -35,4 +35,7 @@ interface CameraController {
 
     /** 拍一張，回傳暫存 JPEG。後續縮檔／存檔由 pipeline 處理。 */
     suspend fun capture(): File
+
+    fun startVideo(file: File, audioEnabled: Boolean): Boolean
+    fun stopVideo(onStopped: (File) -> Unit)
 }

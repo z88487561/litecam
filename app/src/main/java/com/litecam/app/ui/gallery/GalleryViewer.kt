@@ -1,5 +1,6 @@
 package com.litecam.app.ui.gallery
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -195,10 +196,11 @@ private fun Filmstrip(list: List<GalleryItem>, current: Int, onSelect: (Int) -> 
 }
 
 @Composable
+@SuppressLint("ProduceStateDoesNotAssignValue")
 private fun FilmThumb(item: GalleryItem, selected: Boolean, onClick: () -> Unit) {
     val context = LocalContext.current
     val bmp by produceState<Bitmap?>(null, item.uri) {
-        value = withContext(Dispatchers.IO) { ImageLoader.loadCached(context, item.uri, 160)?.bitmap }
+        this.value = withContext(Dispatchers.IO) { ImageLoader.loadCached(context, item.uri, 160)?.bitmap }
     }
     Box(
         Modifier.width(if (selected) 52.dp else 40.dp).height(if (selected) 60.dp else 52.dp)
@@ -214,10 +216,11 @@ private fun FilmThumb(item: GalleryItem, selected: Boolean, onClick: () -> Unit)
 }
 
 @Composable
+@SuppressLint("ProduceStateDoesNotAssignValue")
 private fun DetailsPanel(item: GalleryItem, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val dims by produceState<Pair<Int, Int>?>(null, item.uri) {
-        value = withContext(Dispatchers.IO) { ImageLoader.readDimensions(context, item.uri) }
+        this.value = withContext(Dispatchers.IO) { ImageLoader.readDimensions(context, item.uri) }
     }
     Box(
         Modifier.fillMaxSize().background(Color(0x66000000)).clickable(onClick = onDismiss),
@@ -253,6 +256,7 @@ private fun DetailRow(label: String, value: String) {
  * 未放大時：單指橫向滑動交給 Pager 換頁，上滑 = 詳細資料，下滑 = 返回。
  */
 @Composable
+@SuppressLint("ProduceStateDoesNotAssignValue")
 private fun ZoomableImage(
     uri: Uri,
     isCurrent: Boolean,
@@ -263,7 +267,7 @@ private fun ZoomableImage(
 ) {
     val context = LocalContext.current
     val bitmap by produceState<Bitmap?>(null, uri) {
-        value = withContext(Dispatchers.IO) { ImageLoader.loadCached(context, uri, 2048)?.bitmap }
+        this.value = withContext(Dispatchers.IO) { ImageLoader.loadCached(context, uri, 2048)?.bitmap }
     }
     var scale by remember { mutableStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }

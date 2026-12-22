@@ -6,9 +6,9 @@ import kotlin.math.max
 
 data class OutputOptions(
     /** 0 = 不限制 */
-    val targetBytes: Long,
+    val targetBytes: Long = 0,
     /** 0 = 不限制 */
-    val maxLongEdge: Int,
+    val maxLongEdge: Int = 0,
     /** 銳化強度 0..1（0 = 不銳化）。預設只在真的有縮圖時才套用；[alwaysSharpen] 為 true 時一律套用。 */
     val sharpen: Float = 0.4f,
     /** true：不論有沒有縮圖都銳化（相機拍照用；相機端縮圖的成品也會變軟）。螢幕模式請把 [sharpen] 設 0。 */

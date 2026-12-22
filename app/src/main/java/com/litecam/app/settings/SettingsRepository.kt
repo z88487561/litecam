@@ -96,6 +96,9 @@ class SettingsRepository(context: Context) {
             watermarkTime = sp.getBoolean("wmTime", d.watermarkTime),
             watermarkText = sp.getString("wmText", d.watermarkText) ?: d.watermarkText,
             watermarkPos = enumOf("wmPos", d.watermarkPos),
+            watermarkTemplate = enumOf("wmTemplate", d.watermarkTemplate),
+            videoSizePreset = enumOf("videoSize", d.videoSizePreset),
+            videoMaxLongEdge = sp.getInt("videoMaxLongEdge", d.videoMaxLongEdge),
         )
     }
 
@@ -162,5 +165,8 @@ class SettingsRepository(context: Context) {
         "wmTime" to s.watermarkTime,
         "wmText" to s.watermarkText,
         "wmPos" to s.watermarkPos.name,
+        "wmTemplate" to s.watermarkTemplate.name,
+        "videoSize" to s.videoSizePreset.name,
+        "videoMaxLongEdge" to s.videoMaxLongEdge,
     )
 }

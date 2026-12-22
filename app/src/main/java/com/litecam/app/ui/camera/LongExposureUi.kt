@@ -7,11 +7,24 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -43,6 +56,7 @@ internal fun LongExposurePanel(
     s: CameraSettings,
     onUpdate: ((CameraSettings) -> CameraSettings) -> Unit,
 ) {
+    var wheel by remember { mutableStateOf<String?>(null) }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         LeScrollRow("模式") {
             LongExposureMode.values().forEach { m ->
@@ -56,12 +70,14 @@ internal fun LongExposurePanel(
                         val label = if (sec == 0) "連續" else "${sec}秒"
                         Chip(label, s.leTrailIntervalSec == sec) { onUpdate { it.copy(leTrailIntervalSec = sec) } }
                     }
+                    Chip("自訂…") { wheel = "trailInterval" }
                 }
                 LeScrollRow("時間") {
                     TRAIL_DURATIONS_MIN.forEach { min ->
                         val label = if (min == 0) "手動停止" else "${min}分"
                         Chip(label, s.leTrailDurationMin == min) { onUpdate { it.copy(leTrailDurationMin = min) } }
                     }
+                    Chip("自訂…") { wheel = "trailDuration" }
                 }
                 Text(
                     "保留每張最亮軌跡（適合星軌、車燈尾跡、光繪）；建議架設腳架並可隨時停止存檔",
@@ -79,6 +95,7 @@ internal fun LongExposurePanel(
                         val label = if (ms < 1000) "0.5秒" else "${ms / 1000}秒"
                         Chip(label, s.leStaticIntervalMs == ms) { onUpdate { it.copy(leStaticIntervalMs = ms) } }
                     }
+                    Chip("自訂…") { wheel = "staticInterval" }
                 }
                 Text(
                     "以多張中位數合成，自動濾除移動中的行人與車輛，只保留固定不動的場景（請固定手機）",
@@ -90,6 +107,68 @@ internal fun LongExposurePanel(
             Chip(if (s.leLockParams) "🔒固定參數" else "🔓固定參數", s.leLockParams) {
                 onUpdate { it.copy(leLockParams = !it.leLockParams) }
             }
+        }
+    }
+    when (wheel) {
+        "trailInterval" -> LeWheelDialog("拍攝間隔", s.leTrailIntervalSec * 1000L, allowZero = true,
+            onConfirm = { sec -> onUpdate { it.copy(leTrailIntervalSec = sec.coerceIn(0, 86400)) }; wheel = null },
+            onDismiss = { wheel = null })
+        "trailDuration" -> LeWheelDialog("拍攝時間", s.leTrailDurationMin * 60_000L, allowZero = true,
+            onConfirm = { sec -> onUpdate { it.copy(leTrailDurationMin = (sec / 60).coerceIn(0, 14400)) }; wheel = null },
+            onDismiss = { wheel = null })
+        "staticInterval" -> LeWheelDialog("拍攝間隔", s.leStaticIntervalMs.toLong(), allowZero = false,
+            onConfirm = { sec -> onUpdate { it.copy(leStaticIntervalMs = (sec * 1000).coerceIn(500, 86400000)) }; wheel = null },
+            onDismiss = { wheel = null })
+    }
+}
+
+@Composable
+private fun LeWheelDialog(
+    title: String,
+    initialMillis: Long,
+    allowZero: Boolean,
+    onConfirm: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val initialSeconds = (initialMillis / 1000).coerceAtLeast(0).toInt()
+    var h by remember { mutableStateOf(initialSeconds / 3600) }
+    var m by remember { mutableStateOf((initialSeconds % 3600) / 60) }
+    var s by remember { mutableStateOf(initialSeconds % 60) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                LeWheel((0..23).toList(), h, "時") { h = it }
+                LeWheel((0..59).toList(), m, "分") { m = it }
+                LeWheel((0..59).toList(), s, "秒") { s = it }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val total = h * 3600 + m * 60 + s
+                if (allowZero || total > 0) onConfirm(total)
+            }) { Text("確定") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}
+
+@Composable
+private fun RowScope.LeWheel(values: List<Int>, selected: Int, suffix: String, onSelected: (Int) -> Unit) {
+    val state = rememberLazyListState(values.indexOf(selected).coerceAtLeast(0))
+    LaunchedEffect(selected) { state.scrollToItem(values.indexOf(selected).coerceAtLeast(0)) }
+    LazyColumn(
+        state = state,
+        modifier = Modifier.height(144.dp).weight(1f),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        itemsIndexed(values) { i, value ->
+            Text(
+                "$value$suffix",
+                color = if (i == state.firstVisibleItemIndex) Accent else Color(0xAAFFFFFF),
+                modifier = Modifier.width(64.dp).clickable { onSelected(value) }.padding(vertical = 10.dp),
+            )
         }
     }
 }

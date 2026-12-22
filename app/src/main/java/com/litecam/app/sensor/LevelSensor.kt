@@ -13,8 +13,10 @@ import kotlin.math.atan2
 
 data class LevelState(
     val active: Boolean = false,
-    /** 偏離水平／垂直的角度（度）。 */
+    /** 保留給既有 UI 相容：左右傾斜角。 */
     val angleDeg: Float = 0f,
+    val rollDeg: Float = 0f,
+    val pitchDeg: Float = 0f,
     val isLevel: Boolean = false,
 )
 
@@ -42,10 +44,17 @@ class LevelSensor(context: Context) {
                 var d = Math.toDegrees(atan2(gx.toDouble(), gy.toDouble())).toFloat() % 90f
                 if (d > 45f) d -= 90f
                 if (d < -45f) d += 90f
+                val p = Math.toDegrees(atan2(gz.toDouble(), kotlin.math.hypot(gx.toDouble(), gy.toDouble()))).toFloat()
 
                 if (!last.isNaN() && abs(d - last) < 0.2f && !flat) return
                 last = d
-                trySend(LevelState(active = !flat, angleDeg = d, isLevel = abs(d) < 1.2f))
+                trySend(LevelState(
+                    active = !flat,
+                    angleDeg = d,
+                    rollDeg = d,
+                    pitchDeg = p.coerceIn(-45f, 45f),
+                    isLevel = abs(d) < 1.2f && abs(p) < 3f,
+                ))
             }
             override fun onAccuracyChanged(s: Sensor?, accuracy: Int) = Unit
         }

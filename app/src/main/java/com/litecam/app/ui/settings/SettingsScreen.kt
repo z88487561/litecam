@@ -2,15 +2,19 @@ package com.litecam.app.ui.settings
 
 import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -33,6 +37,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -45,6 +50,8 @@ import com.litecam.app.settings.ShutterSoundType
 import com.litecam.app.settings.ThemeMode
 import com.litecam.app.settings.VolumeKeyAction
 import com.litecam.app.settings.WatermarkPosition
+import com.litecam.app.settings.WatermarkTemplate
+import com.litecam.app.settings.VideoSizePreset
 import com.litecam.app.ui.camera.CameraViewModel
 
 @Composable
@@ -54,12 +61,20 @@ fun SettingsScreen(vm: CameraViewModel, onBack: () -> Unit) {
 
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
         if (uri != null) {
-            runCatching {
+            val granted = runCatching {
                 context.contentResolver.takePersistableUriPermission(
                     uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                 )
+                true
+            }.getOrDefault(false)
+            val persisted = context.contentResolver.persistedUriPermissions.any {
+                it.uri == uri && it.isReadPermission && it.isWritePermission
             }
-            vm.update { it.copy(saveTreeUri = uri.toString()) }
+            if (granted && persisted) {
+                vm.update { it.copy(saveTreeUri = uri.toString()) }
+            } else {
+                Toast.makeText(context, "無法取得資料夾永久存取權限，請重新選擇", Toast.LENGTH_LONG).show()
+            }
         }
     }
 
@@ -77,8 +92,8 @@ fun SettingsScreen(vm: CameraViewModel, onBack: () -> Unit) {
                         500 to "500 KB", 800 to "800 KB", 1000 to "1 MB", 2000 to "2 MB")
                 ) { v -> vm.update { it.copy(targetSizeKb = v) } }
                 ChoiceRow("長邊像素上限", s.maxLongEdge,
-                    listOf(0 to "不限制", 1024 to "1024", 1280 to "1280", 1600 to "1600",
-                        1920 to "1920（1920×1440）", 2560 to "2560", 3200 to "3200")
+                    listOf(720 to "720", 1080 to "1080", 1280 to "1280", 1600 to "1600",
+                        1920 to "1920", 2560 to "2560", 3200 to "3200", 0 to "原生解析度")
                 ) { v -> vm.update { it.copy(maxLongEdge = v) } }
                 SwitchRow("同時保留原圖", "原圖以最大解析度另存（檔名結尾 _orig）；僅相機模式有作用，縮時與長曝光不套用", s.alsoSaveOriginal) { v ->
                     vm.update { it.copy(alsoSaveOriginal = v) }
@@ -173,6 +188,18 @@ fun SettingsScreen(vm: CameraViewModel, onBack: () -> Unit) {
                 ChoiceRow("位置", s.watermarkPos, WatermarkPosition.values().map { it to it.label }) { v ->
                     vm.update { it.copy(watermarkPos = v) }
                 }
+                ChoiceRow("浮水印模板", s.watermarkTemplate, WatermarkTemplate.values().map { it to it.label }) { v ->
+                    vm.update { it.copy(watermarkTemplate = v) }
+                }
+                WatermarkPreview(s)
+
+                Header("影片")
+                ChoiceRow("檔案大小", s.videoSizePreset, VideoSizePreset.values().map { it to it.label }) { v ->
+                    vm.update { it.copy(videoSizePreset = v) }
+                }
+                ChoiceRow("長邊像素", s.videoMaxLongEdge,
+                    listOf(720 to "720", 1080 to "1080", 1440 to "1440", 2160 to "2160", 0 to "原生")
+                ) { v -> vm.update { it.copy(videoMaxLongEdge = v) } }
 
                 Header("進階")
                 var showDiag by remember { mutableStateOf(false) }
@@ -245,5 +272,35 @@ private fun <T> ChoiceRow(title: String, selected: T, options: List<Pair<T, Stri
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun WatermarkPreview(s: com.litecam.app.settings.CameraSettings) {
+    val template = when (s.watermarkTemplate) {
+        WatermarkTemplate.NONE -> s.watermarkText
+        WatermarkTemplate.BRAND -> "LiteCam"
+        WatermarkTemplate.LOCATION -> "地點"
+        WatermarkTemplate.CAMERA -> "LiteCam Camera"
+    }
+    val time = if (s.watermarkTime) "2026-12-22 12:08" else null
+    val text = listOf(template, time).filter { !it.isNullOrBlank() }.joinToString("\n")
+    if (!s.watermarkEnabled || text.isEmpty()) return
+    Box(
+        Modifier.fillMaxWidth().padding(vertical = 8.dp).height(180.dp)
+            .background(Color(0xFF343434)).border(1.dp, Color(0x66FFFFFF)),
+    ) {
+        val alignment = when (s.watermarkPos) {
+            WatermarkPosition.TOP_LEFT -> Alignment.TopStart
+            WatermarkPosition.TOP_RIGHT -> Alignment.TopEnd
+            WatermarkPosition.BOTTOM_LEFT -> Alignment.BottomStart
+            WatermarkPosition.BOTTOM_RIGHT -> Alignment.BottomEnd
+        }
+        Text(
+            text,
+            color = Color.White,
+            fontSize = 12.sp,
+            modifier = Modifier.align(alignment).padding(12.dp).background(Color(0x99000000).copy(alpha = 0.65f)).padding(6.dp),
+        )
     }
 }

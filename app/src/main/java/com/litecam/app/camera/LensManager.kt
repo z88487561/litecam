@@ -1,6 +1,7 @@
 package com.litecam.app.camera
 
 import android.content.Context
+import android.annotation.SuppressLint
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import androidx.camera.camera2.interop.Camera2CameraInfo
@@ -18,6 +19,7 @@ import kotlin.math.roundToInt
  * 實際切換鏡頭由系統依縮放倍率自動處理（鎖定單一鏡頭的功能已移除）。
  */
 @OptIn(ExperimentalCamera2Interop::class)
+@SuppressLint("UnsafeOptInUsageError")
 object LensManager {
 
     private data class Raw(val id: String, val equiv: Float, val standalone: Boolean, val physical: Boolean)
