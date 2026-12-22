@@ -203,8 +203,6 @@ fun CameraScreen(
     LaunchedEffect(focusTick) { if (focusTick > 0) { delay(1200); focusPoint = null } }
     LaunchedEffect(ui.message) { if (ui.message != null) { delay(2200); vm.clearMessage() } }
 
-    val iconRotation = rememberIconRotation()
-    CompositionLocalProvider(LocalIconRotation provides iconRotation) {
     BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
         val isLandscape = constraints.maxWidth > constraints.maxHeight
         val fullRatio = remember(constraints.maxWidth, constraints.maxHeight) {
@@ -276,7 +274,7 @@ fun CameraScreen(
                 if (ui.countdown > 0) {
                     Text(
                         "${ui.countdown}", color = Color.White, fontSize = 96.sp,
-                        modifier = Modifier.align(Alignment.Center).followDevice()
+                        modifier = Modifier.align(Alignment.Center)
                     )
                 }
                 // 輸出設定（左上角小標籤）
@@ -503,7 +501,6 @@ fun CameraScreen(
             }
         }
     }
-    }
 }
 
 // ======================= 元件 =======================
@@ -618,7 +615,7 @@ private fun ZoomPill(vm: CameraViewModel, modifier: Modifier) {
         presets.forEach { z ->
             val active = abs(info.zoomRatio - z) < 0.08f
             Box(
-                Modifier.followDevice().size(if (active) 42.dp else 36.dp).clip(CircleShape)
+                Modifier.size(if (active) 42.dp else 36.dp).clip(CircleShape)
                     .background(if (active) Accent else Color.Transparent)
                     .clickable { vm.setZoom(z) },
                 contentAlignment = Alignment.Center,
@@ -680,7 +677,7 @@ private fun InfoChip(text: String) {
 private fun NextGroupButton(shots: Int, onClick: () -> Unit) {
     val active = shots > 0
     Column(
-        Modifier.followDevice().size(48.dp).clip(CircleShape).background(if (active) Accent else Scrim).clickable(onClick = onClick),
+        Modifier.size(48.dp).clip(CircleShape).background(if (active) Accent else Scrim).clickable(onClick = onClick),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -693,7 +690,7 @@ private fun NextGroupButton(shots: Int, onClick: () -> Unit) {
 @Composable
 private fun Thumbnail(bitmap: Bitmap?, onClick: () -> Unit, onLongClick: () -> Unit) {
     Box(
-        Modifier.followDevice().size(56.dp).clip(CircleShape).background(Color(0x44FFFFFF))
+        Modifier.size(56.dp).clip(CircleShape).background(Color(0x44FFFFFF))
             .border(2.dp, Color.White, CircleShape).combinedClickable(onClick = onClick, onLongClick = onLongClick),
         contentAlignment = Alignment.Center,
     ) {

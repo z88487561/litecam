@@ -121,7 +121,7 @@ fun CircleIconButton(
         androidx.compose.material3.Icon(
             icon, contentDescription = description,
             tint = if (active) OnAccent else Color.White,
-            modifier = Modifier.followDevice().size(size * 0.5f),
+            modifier = Modifier.size(size * 0.5f),
         )
     }
 }

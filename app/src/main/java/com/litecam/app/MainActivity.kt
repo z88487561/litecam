@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
+import android.provider.MediaStore
 import android.provider.Settings
 import android.view.KeyEvent
 import android.widget.Toast
@@ -67,14 +68,23 @@ class MainActivity : ComponentActivity() {
         openGalleryApp()
     }
 
-    /** 像點桌面圖示一樣開啟預設相簿，停在相簿 App 自己記住的分頁。 */
+    /** 像點桌面圖示一樣開啟相簿 App；依序嘗試，全部失敗才退回「開圖片清單」。 */
     private fun openGalleryApp() {
-        val selector = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_GALLERY)
-        val pkg = packageManager.resolveActivity(selector, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName
-        val launch = pkg?.let { packageManager.getLaunchIntentForPackage(it) } ?: selector
-        if (runCatching { startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isFailure) {
-            Toast.makeText(this, "無法開啟相簿 App", Toast.LENGTH_SHORT).show()
-        }
+        val byCategory = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_GALLERY)
+        val byViewer = Intent(Intent.ACTION_VIEW)
+            .setDataAndType(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "image/*")
+        val packages = listOfNotNull(
+            packageManager.resolveActivity(byCategory, 0)?.activityInfo?.packageName,
+            packageManager.resolveActivity(byViewer, 0)?.activityInfo?.packageName,
+            "com.sec.android.gallery3d",
+        )
+        val intents = packages.mapNotNull { packageManager.getLaunchIntentForPackage(it) } +
+            byCategory +
+            Intent(Intent.ACTION_VIEW).setDataAndType(
+                Uri.parse("content://media/external/images/media"), "vnd.android.cursor.dir/image"
+            )
+        val opened = intents.any { runCatching { startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess }
+        if (!opened) Toast.makeText(this, "無法開啟相簿 App", Toast.LENGTH_SHORT).show()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
