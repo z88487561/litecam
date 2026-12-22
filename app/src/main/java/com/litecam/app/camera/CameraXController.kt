@@ -202,7 +202,9 @@ class CameraXController(
             .build()
         val video = VideoCapture.withOutput(recorder)
 
-        val viewPort = ViewPort.Builder(Rational(3, 4), Surface.ROTATION_0)
+        val vw = previewView.width.coerceAtLeast(1)
+        val vh = previewView.height.coerceAtLeast(1)
+        val viewPort = ViewPort.Builder(Rational(vw, vh), previewView.display?.rotation ?: Surface.ROTATION_0)
             .setScaleType(ViewPort.FILL_CENTER)
             .build()
 

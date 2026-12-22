@@ -56,21 +56,23 @@ class MainActivity : ComponentActivity() {
         ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
     private fun openSystemGallery() {
-        val uri = vm.lastPhotoUri()
-        if (uri == null) {
-            Toast.makeText(this, "尚未拍攝照片", Toast.LENGTH_SHORT).show()
-            return
+        val gallery = Intent(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_APP_GALLERY)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        val view = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "image/*")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        val mediaBrowser = Intent(Intent.ACTION_VIEW).apply {
+            data = Uri.parse("content://media/external/images/media")
+            type = "vnd.android.cursor.dir/image"
         }
-        if (view.resolveActivity(packageManager) == null) {
+        val launch = if (gallery.resolveActivity(packageManager) != null) gallery
+        else if (mediaBrowser.resolveActivity(packageManager) != null) mediaBrowser
+        else null
+        if (launch == null) {
             Toast.makeText(this, "找不到可用的相簿 App", Toast.LENGTH_SHORT).show()
             return
         }
         try {
-            startActivity(view)
+            startActivity(launch)
         } catch (e: Exception) {
             Toast.makeText(this, "無法開啟相簿 App", Toast.LENGTH_SHORT).show()
         }

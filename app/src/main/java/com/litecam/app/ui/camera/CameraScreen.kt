@@ -220,8 +220,11 @@ fun CameraScreen(
 
         // ---------- 預覽 ----------
         val previewModifier = if (full) Modifier.fillMaxSize()
-        else Modifier.statusBarsPadding().padding(top = 56.dp, start = 8.dp, end = 8.dp).fillMaxWidth()
-            .aspectRatio(s.aspect.num.toFloat() / s.aspect.den)
+        else {
+            val widthToHeight = if (isLandscape) s.aspect.den.toFloat() / s.aspect.num else s.aspect.num.toFloat() / s.aspect.den
+            Modifier.statusBarsPadding().padding(top = 56.dp, start = 8.dp, end = 8.dp).fillMaxWidth()
+                .aspectRatio(widthToHeight)
+        }
 
         Box(previewModifier.clip(RectangleShape).background(Color.Black)) {
             key(previewView) { AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize()) }
