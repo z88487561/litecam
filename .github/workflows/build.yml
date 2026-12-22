@@ -28,8 +28,18 @@ jobs:
 
       # 單元測試（不擋建置：失敗只標記步驟為失敗，APK 仍會產生；要擋建置就刪掉 continue-on-error）
       - name: Unit tests
+        id: tests
         continue-on-error: true
-        run: gradle testDebugUnitTest --console=plain
+        run: |
+          set -o pipefail
+          gradle testDebugUnitTest --console=plain 2>&1 | tee test.log
+
+      # 測試失敗時把原因做成註解
+      - name: Show test errors
+        if: steps.tests.outcome == 'failure'
+        run: |
+          msg=$(grep -E '^e: |FAILED|Exception|Error:|What went wrong' -A2 test.log | head -40 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+          echo "::warning title=Unit test errors::$msg"
 
       # 檢查簽名用的 Secrets；結果顯示在執行頁面的 Annotations
       - name: Check signing secrets
